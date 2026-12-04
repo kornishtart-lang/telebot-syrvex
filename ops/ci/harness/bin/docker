@@ -1,0 +1,315 @@
+#!/usr/bin/env bash
+# ops/ci/harness/bin/docker — [V4 Phase F / PLAN_V4 §Step F.4.2 / ADR-0021]
+# ============================================================================
+# FAKE DOCKER for the agent-side harness (the V3 Phase-F pattern): docker is
+# unavailable in the dev session, so ops/ci/staging_run.sh is proven against
+# this stub. It implements EXACTLY the command surface staging_run.sh uses —
+# `docker compose -f … -p ci_bot <exec|logs|cp|stats>` — and simulates the
+# SIDECAR behaviors (backup run, drill, guarded restore) deterministically,
+# driven by planted flags under $HARNESS_ROOT/planted/.
+#
+# This stub NEVER runs in CI (the real workflow has real docker); it exists
+# so every assert in staging_run.sh is proven to fire (R-F3) and to pass on
+# planted successes. All generic `sh -c` snippets (test/cat/stat/cp/touch/dd/
+# ls/rm) are executed NATIVELY against the harness sandbox after a
+# container→sandbox path rewrite — so the script's shell logic is exercised
+# for real, not mocked away.
+#
+# Planted flags ($HARNESS_ROOT/planted/<name>) — each simulates ONE failure:
+#   backup_fail          first triggered backup fails (state failed, no artifact)
+#   cloud_upload_skip    sidecar does not upload to the cloud stand-in
+#   drill_local_fail     local drill exits 1 (state failed)
+#   drill_cloud_fail     cloud drill exits 1 (state failed)
+#   scratch_present      the scratch DB is NOT dropped after the drill
+#   retention_local_skip daily retention does not purge old LOCAL files
+#   retention_cloud_skip daily retention does not purge old CLOUD objects
+#   tamper_accept        the drill WRONGLY accepts a tampered .sig (rc 0)
+#   recipient_pass       the unset-recipient run WRONGLY exits 0 (state ok)
+#   metrics_zero         prometheus reports backup_last_success_timestamp = 0
+#   exporter_down        prometheus reports postgres-exporter up = 0
+#   restore_failed       guarded restore ends phase=failed (happy path)
+#   restore_rollback     guarded restore ends phase=rolled_back (happy path)
+#   restore_stuck        restore_state.json never appears (timeout path)
+#   restore_corrupt_done corrupted-artifact restore WRONGLY ends phase=done
+#   logs_error           compose logs contain an ERROR line
+# ============================================================================
+set -uo pipefail
+
+H="${HARNESS_ROOT:?HARNESS_ROOT must point at the harness sandbox}"
+mkdir -p "$H/planted" "$H/backups" "$H/backup_cmds" "$H/.sigreg" 2>/dev/null || true
+echo "[fake-docker] $*" >> "$H/docker-stub.log" 2>/dev/null || true
+
+[[ "${1:-}" == "compose" ]] || { echo "[fake-docker] only 'compose' is simulated (got: $*)" >&2; exit 1; }
+shift
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -f|-p) shift 2 ;;
+        *) break ;;
+    esac
+done
+SUBCMD="${1:-}"
+[[ "$#" -gt 0 ]] && shift
+
+ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+rw() { # container path → sandbox path (string rewrite)
+    local s="$1"
+    s="${s//\/backups\//$H/backups/}"
+    s="${s//\/backup_cmds\//$H/backup_cmds/}"
+    printf '%s' "$s"
+}
+planted() { [[ -f "$H/planted/$1" ]]; }
+write_json() { printf '%s\n' "$2" > "$1"; }
+
+# ── state writers (canonical one-line JSON, mirroring the real files) ────────
+write_backup_state() { # <status> <reason> <artifact> <telegram> <cloud>
+    local status="$1" reason="$2" artifact="$3" tg="$4" cl="$5" iso bytes
+    iso="$(ts)"
+    bytes=0
+    [[ -n "$artifact" && -f "$H/backups/$artifact" ]] && bytes=$(stat -c %s "$H/backups/$artifact")
+    write_json "$H/backups/backup_state.json" \
+        "{\"last_attempt\":\"$iso\",\"last_success\":\"$iso\",\"last_status\":\"$status\",\"last_error\":\"$reason\",\"last_artifact\":\"$artifact\",\"last_size_bytes\":$bytes,\"sha256\":\"fakesha\",\"triggered_by\":\"admin:0\",\"targets\":{\"telegram\":\"$tg\",\"cloud\":\"$cl\"},\"tier_counts\":{\"daily\":$(ls -1 "$H/backups" 2>/dev/null | grep -c '^db_backup_daily_.*\.sql\.gz\.gpg$' || echo 0),\"weekly\":0,\"monthly\":0},\"history\":[{\"ts\":\"$iso\",\"tier\":\"daily\",\"status\":\"$status\",\"bytes\":$bytes,\"reason\":\"$reason\"}]}"
+}
+
+write_drill_state() { # <status> <reason> <source> <artifact>
+    write_json "$H/backups/drill_state.json" \
+        "{\"last_run\":\"$(ts)\",\"last_status\":\"$1\",\"last_error\":\"$2\",\"artifact\":\"$4\",\"drill_db\":\"${DRILL_DB:-ci_drill}\",\"source\":\"$3\",\"tables_checked\":14,\"tables_ok\":$([[ "$1" == ok ]] && echo 14 || echo 0),\"audit_chain_ok\":$([[ "$1" == ok ]] && echo true || echo false),\"settings_ok\":$([[ "$1" == ok ]] && echo true || echo false),\"duration_seconds\":1}"
+}
+
+# ── the simulated SIDECAR: a triggered backup run ────────────────────────────
+sim_backup() { # <tier>
+    local tier="$1" name f sig
+    if planted backup_fail; then
+        rm -f "$H/backup_cmds/trigger_backup"
+        write_json "$H/backup_cmds/trigger_done" \
+            "{\"status\":\"failed\",\"tier\":\"$tier\",\"admin_id\":0,\"ts\":\"$(ts)\",\"artifact\":\"\",\"error\":\"planted backup failure\"}"
+        write_backup_state "failed" "planted backup failure" "" "skipped" "skipped"
+        return 0
+    fi
+    name="db_backup_${tier}_$(date +%Y%m%d_%H%M%S).sql.gz.gpg"
+    f="$H/backups/$name"
+    head -c $((2048 + $$ % 512)) /dev/urandom > "$f" 2>/dev/null
+    chmod 600 "$f"
+    printf 'FAKESIG-%s-%s' "$tier" "$name" > "$f.sig"
+    chmod 600 "$f.sig"
+    cp "$f.sig" "$H/.sigreg/$name.sig" 2>/dev/null || true
+    if ! planted cloud_upload_skip; then
+        mkdir -p "$H/cloud/backups/$tier"
+        cp "$f" "$H/cloud/backups/$tier/$name"
+        cp "$f.sig" "$H/cloud/backups/$tier/$name.sig"
+    fi
+    if [[ "$tier" == "daily" ]]; then
+        if ! planted retention_local_skip; then
+            find "$H/backups" -maxdepth 1 -name 'db_backup_daily_*.sql.gz.gpg' -mtime +7 -delete 2>/dev/null
+            find "$H/backups" -maxdepth 1 -name 'db_backup_daily_*.sql.gz.gpg.sig' -mtime +7 -delete 2>/dev/null
+        fi
+        if ! planted retention_cloud_skip; then
+            find "$H/cloud/backups/daily" -maxdepth 1 -name 'db_backup_daily_*' -mtime +7 -delete 2>/dev/null
+        fi
+    fi
+    write_backup_state "ok" "" "$name" "skipped" "ok"
+    rm -f "$H/backup_cmds/trigger_backup"
+    write_json "$H/backup_cmds/trigger_done" \
+        "{\"status\":\"ok\",\"tier\":\"$tier\",\"admin_id\":0,\"ts\":\"$(ts)\",\"artifact\":\"$name\",\"error\":\"\"}"
+}
+
+# ── the simulated SIDECAR: restore_guarded.sh (protocol v2) ──────────────────
+sig_trusted_local() { # <name> — sig file matches the sidecar's own registry
+    [[ -f "$H/backups/$1.sig" && -f "$H/.sigreg/$1.sig" ]] \
+        && cmp -s "$H/backups/$1.sig" "$H/.sigreg/$1.sig"
+}
+sig_trusted_cloud() { # <name>
+    [[ -f "$H/cloud/backups/daily/$1.sig" && -f "$H/.sigreg/$1.sig" ]] \
+        && cmp -s "$H/cloud/backups/daily/$1.sig" "$H/.sigreg/$1.sig"
+}
+
+sim_restore() {
+    local payload artifact phase
+    payload="$(cat "$H/backup_cmds/restore_cmd" 2>/dev/null || true)"
+    artifact="$(printf '%s' "$payload" | grep -o '"artifact":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+    rm -f "$H/backup_cmds/restore_cmd" "$H/backup_cmds/paused_ack"
+    if planted restore_stuck; then
+        return 0    # no restore_state.json ever appears → the caller times out
+    fi
+    phase="done"
+    planted restore_failed && phase="failed"
+    planted restore_rollback && phase="rolled_back"
+    if ! sig_trusted_local "$artifact"; then
+        # not a sidecar-produced artifact (or its sig was tampered with)
+        if planted restore_corrupt_done; then phase="done"; else phase="failed"; fi
+    fi
+    write_json "$H/backup_cmds/restore_state.json" \
+        "{\"phase\":\"$phase\",\"ts\":\"$(ts)\",\"artifact\":\"$artifact\",\"safety_artifact\":\"db_backup_manual_$(date +%Y%m%d_%H%M%S).sql.gz.gpg\"}"
+}
+
+# ── the simulated SIDECAR: restore_drill.sh ──────────────────────────────────
+sim_drill() { # args after the script path: [--source X] [--artifact Y]
+    local source="" artifact="" art base trusted=1
+    while [[ "$#" -gt 0 ]]; do
+        case "$1" in
+            --source) source="$2"; shift 2 ;;
+            --source=*) source="${1#*=}"; shift ;;
+            --artifact) artifact="$2"; shift 2 ;;
+            --artifact=*) artifact="${1#*=}"; shift ;;
+            *) shift ;;
+        esac
+    done
+    if [[ -n "$artifact" ]]; then
+        art="$H/backups/$artifact"
+        if [[ ! -f "$art" ]]; then
+            write_drill_state "failed" "named artifact not found ($artifact)" "local" "$artifact"
+            exit 1
+        fi
+        if ! sig_trusted_local "$artifact"; then
+            if planted tamper_accept; then
+                trusted=1
+            else
+                write_drill_state "failed" "signature verification failed" "local" "$artifact"
+                exit 1
+            fi
+        fi
+    elif [[ "$source" == "cloud" ]]; then
+        art="$(ls -1t "$H/cloud/backups/daily/"db_backup_daily_*.sql.gz.gpg 2>/dev/null | head -1 || true)"
+        if [[ -z "$art" || ! -f "$art" ]]; then
+            write_drill_state "failed" "no daily artifact in cloud" "cloud" ""
+            exit 1
+        fi
+        base="${art##*/}"
+        if ! sig_trusted_cloud "$base"; then
+            write_drill_state "failed" "signature verification failed" "cloud" "$base"
+            exit 1
+        fi
+    else
+        art="$(ls -1t "$H/backups/"db_backup_daily_*.sql.gz.gpg 2>/dev/null | head -1 || true)"
+        if [[ -z "$art" || ! -f "$art" ]]; then
+            write_drill_state "failed" "no daily artifact" "local" ""
+            exit 1
+        fi
+        base="${art##*/}"
+        if ! sig_trusted_local "$base"; then
+            write_drill_state "failed" "signature verification failed" "local" "$base"
+            exit 1
+        fi
+    fi
+    base="${base:-${artifact}}"
+    if { [[ "$source" == "cloud" ]] && planted drill_cloud_fail; } \
+        || { [[ "$source" != "cloud" ]] && planted drill_local_fail; }; then
+        write_drill_state "failed" "restore failed" "${source:-local}" "$base"
+        exit 1
+    fi
+    write_drill_state "ok" "" "${source:-local}" "$base"
+    exit 0
+}
+
+# ── subcommand: exec ──────────────────────────────────────────────────────────
+do_exec() {
+    local args=() skip_next=0 a svc
+    for a in "$@"; do
+        if [[ "$skip_next" == "1" ]]; then skip_next=0; continue; fi
+        case "$a" in
+            -T|-t) ;;
+            -e) skip_next=1 ;;
+            -e*) ;;
+            *) args+=("$a") ;;
+        esac
+    done
+    svc="${args[0]:-}"
+    if [[ "$svc" == "backup" ]]; then
+        if [[ "${args[1]:-}" == "sh" && "${args[2]:-}" == "-c" ]]; then
+            local inner="${args[3]:-}"
+            # [phase-0.T0.4] staging_run.sh now invokes the unified-mount
+            # paths (/ops/backup/backup.sh). Match BOTH the old flat path
+            # (kept for robustness) and the new canonical one.
+            if [[ "$inner" == *"/ops/backup.sh"* || "$inner" == *"/ops/backup/backup.sh"* ]]; then
+                # one-shot backup.sh run (the unset-recipient injection)
+                if [[ "$inner" == *"BACKUP_GPG_RECIPIENT= "* ]]; then
+                    if planted recipient_pass; then
+                        write_backup_state "ok" "local-only (no BACKUP_GPG_RECIPIENT)" "" "skipped" "skipped"
+                        exit 0
+                    fi
+                    write_backup_state "failed" "BACKUP_GPG_RECIPIENT unset with cloud enabled (R11 fail-closed)" "" "skipped" "skipped"
+                    exit 1
+                fi
+                sim_backup manual
+                exit 0
+            elif [[ "$inner" == *"> /backup_cmds/trigger_backup"* ]]; then
+                sh -c "$(rw "$inner")"
+                local tier
+                tier="$(grep -o '"tier":"[a-z]*"' "$H/backup_cmds/trigger_backup" 2>/dev/null | head -1 | cut -d'"' -f4 || true)"
+                [[ "$tier" =~ ^(daily|weekly|monthly|manual)$ ]] || tier="manual"
+                sim_backup "$tier"
+                exit 0
+            elif [[ "$inner" == *"> /backup_cmds/restore_cmd"* ]]; then
+                sh -c "$(rw "$inner")"
+                sim_restore
+                exit 0
+            fi
+            sh -c "$(rw "$inner")"
+            exit $?
+        # [phase-0.T0.4] unified /ops tree mount: restore_drill.sh now lives
+        # under /ops/backup/. Accept BOTH the old flat path and the new one.
+        elif [[ "${args[1]:-}" == "/ops/restore_drill.sh" || "${args[1]:-}" == "/ops/backup/restore_drill.sh" ]]; then
+            sim_drill "${args[@]:2}"
+            exit $?
+        fi
+    elif [[ "$svc" == "db2" && "${args[1]:-}" == "psql" ]]; then
+        # the scratch-DB probe: SELECT 1 FROM pg_database WHERE datname=…
+        if planted scratch_present; then echo "1"; else :; fi
+        exit 0
+    elif [[ "$svc" == "prometheus" && "${args[1]:-}" == "wget" ]]; then
+        local url="" q
+        for a in "${args[@]:2}"; do
+            case "$a" in http*) url="$a" ;; esac
+        done
+        q="${url##*query=}"
+        if [[ "$q" == *backup_last_success_timestamp* ]]; then
+            if planted metrics_zero; then
+                echo '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"backup_last_success_timestamp","job":"telegram_bot"},"value":[1770000000,"0"]}]}}'
+            else
+                echo '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"backup_last_success_timestamp","job":"telegram_bot"},"value":[1770000000,"1770000000"]}]}}'
+            fi
+            exit 0
+        elif [[ "$q" == *postgres-exporter* ]]; then
+            if planted exporter_down; then
+                echo '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","job":"postgres-exporter"},"value":[1770000000,"0"]}]}}'
+            else
+                echo '{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"up","job":"postgres-exporter"},"value":[1770000000,"1"]}]}}'
+            fi
+            exit 0
+        fi
+        echo '{"status":"error"}'
+        exit 1
+    fi
+    echo "[fake-docker] unsupported exec target: $*" >&2
+    exit 1
+}
+
+# ── subcommand: logs ──────────────────────────────────────────────────────────
+do_logs() {
+    echo "ci_bot-db2        | PostgreSQL init process complete; ready for connections."
+    echo "ci_bot-backup     | time=\"$(ts)\" level=info msg=supercronic pid=1"
+    echo "ci_bot-minio      | INFO: server started (fake harness stand-in)"
+    echo "ci_bot-metrics    | [ci-metrics-bridge] listening on :8080 (/metrics /health)"
+    if planted logs_error; then
+        echo "ci_bot-db2        | ERROR: planted harness failure — must trip the log gate"
+    fi
+    exit 0
+}
+
+# ── subcommand: cp (svc:/container/path → local) ─────────────────────────────
+do_cp() {
+    local src="$1" dst="$2"
+    if [[ "$src" == *:* ]]; then
+        src="$H/${src#*:}"    # backup:/backups/x → $H/backups/x
+    fi
+    cp "$src" "$dst"
+    exit $?
+}
+
+case "$SUBCMD" in
+    exec) do_exec "$@" ;;
+    logs) do_logs "$@" ;;
+    cp)   do_cp "$@" ;;
+    stats) echo "10.5MiB / 512MiB"; exit 0 ;;
+    ps)   exit 0 ;;
+    *)    echo "[fake-docker] unsupported subcommand: $SUBCMD" >&2; exit 1 ;;
+esac

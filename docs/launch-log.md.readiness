@@ -1,0 +1,62 @@
+# تقرير الجاهزية pre-purchase — PHASE_6 / بوابة G-F1-final
+# وُلِّد: 2026-11-14T05:25:53Z — بواسطة ops/fleet/scripts/generate_readiness_report.py
+
+## 1. ملخص تنفيذي
+الحكم العام: **PASS** — كل البوابات القابلة للفحص الآلي في هذه البيئة خضراء.
+  - PASS — harness --full = 48/48 + سيناريوهات الجلسة A/B
+  - PASS — pytest الملفات السبعة = 61/61
+  - PASS — ruff check ops/fleet/ = clean
+  - PASS — لا علامات عمل معلّقة (مفتش ذاتي) في ops/fleet/
+  - PASS — لا نص صريح لأسرار في sim-state.json (verifiers مُلبّدة فقط)
+  - ملاحظة البيئة: docker وGitHub غير متاحين في جلسة المحاكاة (قاعدة المرحلة: لا سيرفر) — بنودهما مؤجلة إلى PHASE_7 على الصندوق و[OPERATOR] بعد الدفع، كما وُثّق في §6.
+
+## 2. نتائج harness الكامل (48 حالة)
+  التشغيل: 2026-11-14T05:25:53Z · mode=full · 48/48 ناجحة
+  - PASS disasters: 8/8
+  - PASS isolation_deep: 6/6
+  - PASS provisioning: 8/8
+  - PASS state-machine: 4/4
+  - PASS tenant_interactions: 8/8
+  - PASS three_tenants_lifecycle: 12/12
+  - PASS upgrade-restore: 2/2
+  (كل حالة سيناريو CLI كامل عبر bash ops/fleet/botctl ببيئة sim معزولة — الغلاف → commands → tenant → backends)
+
+## 3. اختبارات العزل (نتائج مفصلة)
+  pytest tests/test_fleet_isolation_deep.py (4 اختبارات محاولة اختراق فعلية):
+  - PASS sql-injection في بوت A لا يقترب من بيانات B (قاعدة B خارج جلسة A + الوصول المباشر permission denied)
+  - PASS مفاتيح Redis بنفس الاسم في فهرسين لا ترى بعضها ولا تطمس بعضها
+  - PASS نسخة A الموقعة بمفتاح A لا تُفك بمفتاح B (gpg حقيقي)
+  - PASS زبون A ثقيل (10 اتصالات+بث+ذاكرة) لا يبطئ B (زمن استجابة مقيس < 500ms)
+  harness: tenant_interactions 8/8 (4 تفاعلات تنجح + 4 تُرفض كما يجب) · isolation_deep 6/6
+  العزل السلوكي الإجمالي: PG/Redis/GPG/السحابة/الحاويات — لا اختراق واحد ناجح في 48 حالة + 61 اختباراً.
+  عزل التخزين: كتالوج PG المحاكى يخزّن كلمات الأدوار verifiers مُلبّدة فقط (scram-sha256$ملح$هضم — كما PG الحقيقي)؛ حالة ttl12 تمسح قيم .env الفعلية ضد السجلات وfleet.yml وfleet-history.yml وsim-state.json ومخرجات status/list — لا شيء يظهر أبداً.
+
+## 4. اختبارات الكوارث (ما الذي تم الكشف عنه)
+  pytest tests/test_fleet_disasters.py (6 كوارث):
+  - PASS PG معطّلة أثناء new → InfrastructureDown + rollback كامل (لا entry ناقص في fleet.yml)
+  - PASS fleet.yml فاسد → شفاء تلقائي من .bak + مسار صريح (load_from_backup) + الفساد المزدوج = رفض CorruptedFleetFile
+  - PASS كل فهارس Redis الـ16 ممتلئة → NoFreeRedisIndex برسالة واضحة
+  - PASS قرص 99% ممتلئ أثناء نسخة → DiskFull تُحبط قبل الكتابة والنسخة السابقة سليمة (لا corruption)
+  - PASS حذف .env بالخطأ → doctor WARNING بـ«.env مفقود» + regenerate_env يستعيد البنية (أسرار جديدة) فيعود OK
+  - PASS destroy أثناء نسخة جارية → BackupInProgress يرفض، وبعد الاكتمال التدمير يتم نظيفاً
+  harness: disasters 8/8 (الكوارث الست عبر pytest + حالتا CLI: fleet_postgres معطّلة عبر sim-state، وقرص ممتلئ عبر sim-state مع استعادة لاحقة ناجحة)
+
+## 5. الذاكرة المتوقعة على R2G الحقيقية (بناءً على المحاكاة)
+  - المنصة (postgres+redis+backup+مصدّران): سقف تشغيل هادئ ~590MB من أصل تشغيل واقعي أقل.
+  - 3 زبائن (basic+pro+basic كما في السيناريو): سقوف cgroup = 2×384 + 768 = 1536MB (سقوف قصوى، لا استهلاك فعلي).
+  - المجموع كسقوف قصوى: ~2126MB مقابل 2048MB في R2G — السقوف أعلى من الرام بـ~6%، لكن الاستهلاك الواقعي للبوت (100-250MB لكل basic) يُبقي الصندوق مريحاً للمرحلة التجريبية.
+  - doctor يفحص الحدود على الصندوق مباشرة (limit-memory) — أول تجاوز يظهر قبل أن يصل OOM.
+  - قرار التوسع: أكثر من 3-4 زبائن أو خطة pro ثانية → درجة 4GB قبل البيع.
+
+## 6. المخاطر المتبقية
+  1. الطبقة الحقيقية (docker/psql/rclone) لم تُلمس هنا — بقاعدة المرحلة نفسها؛ تُختبر على الصندوق في PHASE_7 (نفس بروتوكول backends، مختبر الواجهة).
+  2. تكامل backup.sh بوضع FLEET_MODE عقد PHASE_7 موثق (launch-log §PHASE_5) — أول تشغيل حقيقي يتحقق منه.
+  3. CI على GitHub: لا وصول من بيئة المحاكاة — الرسم الأخضر للـCI مسؤولية [OPERATOR] بعد الدفع؛ البدائل المحلية خضراء (pytest 61 + ruff + harness 48).
+  4. نافذة الأيام السبعة: في الجلسة أُثبت الاستقرار بتشغيلات كاملة متتالية (بلا state متبقية بينها)؛ استمرار التشغيل اليومي حتى اليوم 15 على [OPERATOR].
+  5. سقوف الذاكرة أعلى من رام R2G بـ~6% في أقصى حالة (3 زبائن مع خطة pro) — مراقبة doctor + عدم تجاوز 3-4 زبائن قبل درجة أعلى.
+
+## 7. التوصية
+  توصية: **PROCEED to purchase** — اشترِ R2G (2GB/2CORE/30GB/2TB، ~3$) في اليوم 15.
+  المخاطرة محسوبة: تكلفة شهر واحد فقط، وكل مسارات الأوامر والعمليات والعزل والكوارث مثبتة آلياً 109/109 (harness 48/48 + pytest 61/61).
+
+status: PROCEED

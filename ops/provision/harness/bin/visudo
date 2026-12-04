@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+if [[ -f "$H/planted/visudo_fail" ]]; then
+    echo "[fake-visudo] planted syntax error" >&2
+    exit 1
+fi
+echo "parsed OK"
+exit 0

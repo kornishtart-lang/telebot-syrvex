@@ -1,0 +1,130 @@
+# .github/workflows/staging.yml — بيئة staging (ADR-0021 / R-F4.3)
+# الصف stack كله compose-only (R-F2: لا GitHub services إطلاقاً).
+# أسرار الدخان الحي: توكن الاختبار يقبع خلف بوابة smoke-gate (outputs)
+# ويُقنَّع (::add-mask::) قبل أول استخدام — البوت الحي لا يرفع artifacts أبداً.
+name: Staging
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      soak_minutes:
+        description: "مدة النقع بالدقائق (الافتراضي 50)"
+        required: false
+        default: "50"
+
+concurrency:
+  group: staging-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ── نظام الفرعيات: backup/restore-drill/retention/failure-injection ──
+  subsystem:
+    name: الفرعيات (backup + restore drill + metrics)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
+        run: bash ops/ci/ci_bootstrap.sh
+      - name: سلسلة الفحص (10 خطوات عقد Phase F)
+        run: bash ops/ci/staging_run.sh
+      - name: رفع حالات النظام والسجلات
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: subsystem-state
+          retention-days: 7
+          path: |
+            backup_state.json
+            drill_state.json
+            cloud_state.json
+            restore_state.json
+            compose.log
+      - name: تفكيك الصف (down -v)
+        if: always()
+        run: docker compose -p ci_bot down -v
+
+  # ── النقع الأسبوعي/اليدوي: انحراف المقاييس وحدود الإيقاف ──
+  soak:
+    name: النقع (metrics drift)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
+        run: bash ops/ci/ci_bootstrap.sh
+      - name: تشغيل النقع (ABORT THRESHOLDS — انحراف >10%)
+        run: bash ops/ci/soak_run.sh
+        env:
+          SOAK_MINUTES: ${{ github.event.inputs.soak_minutes || '50' }}
+      - name: رفع حالات النقع والسجلات
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-state
+          retention-days: 7
+          path: |
+            backup_state.json
+            restore_state.json
+            compose.log
+      - name: تفكيك الصف (down -v)
+        if: always()
+        run: docker compose -p ci_bot down -v
+
+  # ── البوابة: توكن الاختبار موجود في أسرار المستودع؟ ──
+  smoke-gate:
+    name: بوابة الدخان الحي
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.gate.outputs.enabled }}
+    steps:
+      - name: البوابة — توكن الاختبار مضبوط؟
+        id: gate
+        if: ${{ secrets.TELEGRAM_TEST_TOKEN != '' }}
+        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+  # ── دخان البوت الحي (توكن الاختبار فقط — بلا artifacts أبداً R-F1) ──
+  live-bot-smoke:
+    name: دخان البوت الحي (getMe + رسالة أدمن)
+    needs: smoke-gate
+    if: needs.smoke-gate.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: قناع التوكن قبل أي استخدام
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TEST_TOKEN }}
+          ADMIN_IDS: ${{ secrets.TELEGRAM_TEST_ADMIN_ID }}
+        run: echo "::add-mask::${TOKEN}"
+      - name: تحضير env المؤقت للبوت (رمزيات عابرة فقط)
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TEST_TOKEN }}
+          ADMIN_IDS: ${{ secrets.TELEGRAM_TEST_ADMIN_ID }}
+        run: bash ops/ci/render_ci_env.sh
+      - name: دخان حي — getMe على البوت الاختباري
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TEST_TOKEN }}
+        run: curl -fsS "https://api.telegram.org/bot${TOKEN}/getMe"
+      - name: تفكيك الصف (down -v)
+        if: always()
+        run: docker compose -p ci_smoke down -v

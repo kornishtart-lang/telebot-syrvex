@@ -1,0 +1,116 @@
+# monitoring/prometheus-rules.yml — [Phase D / PLAN_V3 §Step D.4]
+# Recording rules + alert expressions for the DB/backup subsystem.
+#
+# ADR-0016 (docs/adr/0016-no-alertmanager.md): there is NO Alertmanager in
+# this stack — these rules exist for the PROMETHEUS/GRAFANA surface (alert
+# state visible on dashboards / Prometheus UI). Alert DELIVERY to humans is
+# the bot watchdog's job (scheduler/watchdog_jobs.py → admin Telegram).
+#
+# Metric sources:
+#   - job="postgres-exporter"  → postgres_exporter v0.15.0 (pg_monitor role)
+#   - job="telegram_bot"       → bot /metrics (pool gauges, backup gauges)
+#
+# Wired via `rule_files` in monitoring/prometheus.yml; the compose mounts
+# this file read-only at /etc/prometheus/prometheus-rules.yml.
+
+groups:
+  # ── Recording rules: pre-aggregated series the dashboards consume ──────────
+  - name: pg_recording
+    interval: 30s
+    rules:
+      - record: instance:pg_database_size_bytes
+        expr: pg_database_size_bytes
+      - record: instance:pg_xact_rate:5m
+        expr: sum by (datname) (rate(pg_stat_database_xact_commit[5m]))
+      - record: instance:pg_cache_hit_ratio
+        expr: |
+          100 * pg_stat_database_blks_hit
+          / (pg_stat_database_blks_hit + pg_stat_database_blks_read)
+      - record: instance:pg_connections_total
+        expr: sum(pg_stat_activity_count)
+
+  # ── Backup-subsystem alerts (watchdog mirrors these on Telegram) ──────────
+  - name: backup_alerts
+    interval: 30s
+    rules:
+      # BackupStale: last successful backup older than 25 h (90000 s).
+      # backup_last_success_age_seconds == 0 means "never/unknown" — that
+      # state is covered by BackupNeverSucceeded, so exclude it here.
+      - alert: BackupStale
+        expr: backup_last_success_age_seconds{job="telegram_bot"} > 90000
+        for: 15m
+        labels:
+          severity: warning
+          subsystem: backup
+        annotations:
+          summary: "Backup stale (>25h)"
+          description: "Last successful backup is {{ $value | humanizeDuration }} old (threshold 25h). The sidecar may be down — the watchdog has also alerted the admins."
+
+      # DrillStale: last successful restore drill older than 8 days.
+      - alert: DrillStale
+        expr: backup_drill_last_success_age_seconds{job="telegram_bot"} > 691200
+        for: 1h
+        labels:
+          severity: warning
+          subsystem: backup
+        annotations:
+          summary: "Restore drill stale (>8d)"
+          description: "Last green restore drill is {{ $value | humanizeDuration }} old (threshold 8 days). Restores are unproven — run ops/backup/restore_drill.sh."
+
+  # ── Database / bot health alerts ──────────────────────────────────────────
+  - name: db_alerts
+    interval: 30s
+    rules:
+      # DBDown: postgres-exporter target itself unreachable, or the bot's
+      # /ready DB probe reports failure for a sustained window.
+      - alert: DBDown
+        expr: up{job="postgres-exporter"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          subsystem: database
+        annotations:
+          summary: "PostgreSQL exporter down / DB unreachable"
+          description: "The postgres-exporter target has been DOWN for 5 minutes — either the exporter container or PostgreSQL itself is unreachable."
+
+      # PoolSaturated: the bot's SQLAlchemy pool beyond 90% of its capacity
+      # (checked_out / (pool_size + max_overflow)). db_pool_size stays 0 until
+      # the first DB activity after startup (Phase D fix) — the capacity
+      # guard keeps the expression quiet on a fresh boot.
+      - alert: PoolSaturated
+        expr: |
+          (db_pool_checked_out{job="telegram_bot"} + db_pool_overflow{job="telegram_bot"})
+          / (db_pool_size{job="telegram_bot"} + db_pool_max_overflow{job="telegram_bot"}) > 0.9
+          and (db_pool_size{job="telegram_bot"} + db_pool_max_overflow{job="telegram_bot"}) > 0
+        for: 15m
+        labels:
+          severity: critical
+          subsystem: database
+        annotations:
+          summary: "DB connection pool saturated (>90%)"
+          description: "The bot's connection pool is above 90% of capacity ({{ $value | humanizePercentage }}) for 15 minutes — expect pool timeouts."
+
+      # InstanceDown: any scrape target (bot, node, exporter, prometheus)
+      # down for a sustained window — the generic liveness safety net.
+      - alert: InstanceDown
+        expr: up == 0
+        for: 5m
+        labels:
+          severity: critical
+          subsystem: infrastructure
+        annotations:
+          summary: "Prometheus target down ({{ $labels.job }})"
+          description: "The {{ $labels.job }} target (instance {{ $labels.instance }}) has been DOWN for more than 5 minutes."
+
+      # BackupNeverSucceeded: gauges flat at zero — no backup evidence at all
+      # (missing state file on the read-only mount, or a fresh install that
+      # never ran its first backup). The watchdog sends the MISSING message.
+      - alert: BackupNeverSucceeded
+        expr: backup_last_success_age_seconds{job="telegram_bot"} == 0
+        for: 1h
+        labels:
+          severity: critical
+          subsystem: backup
+        annotations:
+          summary: "No successful backup on record"
+          description: "backup_last_success_age_seconds is 0 (never/unknown) — the sidecar has not produced a successful backup, or /backups is not mounted."

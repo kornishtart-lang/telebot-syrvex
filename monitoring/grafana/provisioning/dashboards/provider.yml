@@ -1,0 +1,15 @@
+# Grafana dashboard provider provisioning — [Phase D / PLAN_V3 §Step D.4]
+# Serves every JSON in the read-only /var/lib/grafana/dashboards mount
+# (compose mounts ./monitoring/grafana/dashboards there, :ro — R-D4).
+apiVersion: 1
+
+providers:
+  - name: shop-dashboards
+    orgId: 1
+    folder: Shop
+    type: file
+    disableDeletion: true
+    updateIntervalSeconds: 60
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

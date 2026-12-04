@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# ops/ci/harness/bin/rclone — [V4 Phase F / PLAN_V4 §Step F.4.2 / ADR-0021]
+# FAKE RCLONE for the agent-side harness: implements exactly the runner-side
+# surface ops/ci/staging_run.sh uses — lsf / lsjson / copyto / mkdir — against
+# the harness sandbox's cloud stand-in directory ($HARNESS_ROOT/cloud/…).
+# Remote mapping: "name:bucket/REST" → "$HARNESS_ROOT/cloud/REST".
+#
+# Planted flags ($HARNESS_ROOT/planted/<name>):
+#   cloud_lsf_fail      lsf/lsjson exit 1 (remote unreachable)
+#   cloud_hide_sig      listings omit *.sig (the .sig never reached the cloud)
+#   cloud_size_mismatch lsjson reports Size+1000 (corrupted metadata)
+# ============================================================================
+set -uo pipefail
+
+H="${HARNESS_ROOT:?HARNESS_ROOT must point at the harness sandbox}"
+echo "[fake-rclone] $*" >> "$H/rclone-stub.log" 2>/dev/null || true
+
+planted() { [[ -f "$H/planted/$1" ]]; }
+
+mapdir() { # <remote> → sandbox dir (name:bucket/rest → $H/cloud/rest)
+    local r="${1% }"
+    local rest="${r#*:}"        # strip the remote name
+    rest="${rest#*/}"           # strip the bucket
+    printf '%s/cloud/%s' "$H" "$rest"
+}
+
+CMD="${1:-}"
+shift || true
+
+case "$CMD" in
+    mkdir)
+        # rclone mkdir name:bucket → creates the bucket
+        mkdir -p "$H/cloud"
+        exit 0
+        ;;
+    lsf)
+        planted cloud_lsf_fail && { echo "[fake-rclone] planted lsf failure" >&2; exit 1; }
+        dir="$(mapdir "$1")"
+        [[ -d "$dir" ]] || exit 0
+        if planted cloud_hide_sig; then
+            ls -1 "$dir" 2>/dev/null | grep -v '\.sig$' || true
+        else
+            ls -1 "$dir" 2>/dev/null || true
+        fi
+        exit 0
+        ;;
+    lsjson)
+        planted cloud_lsf_fail && { echo "[fake-rclone] planted lsjson failure" >&2; exit 1; }
+        dir="$(mapdir "$1")"
+        python3 - "$dir" <<'PYEOF'
+import os, sys, datetime
+hide_sig = os.path.exists(os.path.join(os.environ.get("HARNESS_ROOT", ""), "planted", "cloud_hide_sig"))
+mismatch = os.path.exists(os.path.join(os.environ.get("HARNESS_ROOT", ""), "planted", "cloud_size_mismatch"))
+d = sys.argv[1]
+entries = []
+if os.path.isdir(d):
+    for name in sorted(os.listdir(d)):
+        if hide_sig and name.endswith(".sig"):
+            continue
+        path = os.path.join(d, name)
+        size = os.path.getsize(path)
+        if mismatch and not name.endswith(".sig"):
+            size += 1000
+        mtime = datetime.datetime.fromtimestamp(os.path.getmtime(path), datetime.timezone.utc)
+        entries.append({"Name": name, "Size": size,
+                        "ModTime": mtime.strftime("%Y-%m-%dT%H:%M:%S.000000000Z")})
+import json
+print(json.dumps(entries))
+PYEOF
+        exit 0
+        ;;
+    copyto)
+        # rclone copyto <local> <remote> — rclone preserves the source's
+        # ModTime into object metadata; cp -p mirrors that (the retention
+        # pass is ModTime-driven).
+        src="$1"
+        dst="$(mapdir "$2")"
+        mkdir -p "$(dirname "$dst")"
+        cp -p "$src" "$dst"
+        exit $?
+        ;;
+    delete|copy|sync|ls|size|check)
+        echo "[fake-rclone] ${CMD} not needed by the staging surface" >&2
+        exit 0
+        ;;
+    version)
+        echo "rclone v1.66.0 (fake harness stand-in)"
+        exit 0
+        ;;
+    *)
+        echo "[fake-rclone] unsupported command: $CMD" >&2
+        exit 1
+        ;;
+esac

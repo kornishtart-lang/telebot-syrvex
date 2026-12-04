@@ -1,0 +1,132 @@
+# .github/workflows/ci.yml — CI الرئيسي: الجودة + الأمن (VULN-6.1)
+# أقل صلاحية ممكنة (least-privilege) — لا توكن مكتوب في الملف أبداً (VULN-6.13).
+name: CI
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: الجودة (pytest + ruff + i18n)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: ruff (بوابة النمط — إصدار المشروع المثبّت 0.5.0)
+        run: ruff check .
+      - name: i18n parity
+        run: python3 scripts/check_i18n.py
+      - name: file size gate (500 سطر)
+        run: python3 scripts/check_file_size.py
+      - name: pytest (البطارية الكاملة)
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          ADMIN_IDS: ${{ secrets.ADMIN_IDS }}
+          ENCRYPTION_KEY: ${{ secrets.ENCRYPTION_KEY }}
+        run: pytest -q
+
+  # [ADR-0014 / Phase B] الترحيلات على postgres حقيقية بنفس إصدار الإنتاج:
+  # init_db عبر مهايئ compose غير لازم هنا — العدّاء stdlib-only يكفي (psql
+  # مثبت مسبقاً على ubuntu runner) والوضع المباشر عبر POSTGRES_CONTAINER="".
+  migrations:
+    name: الترحيلات (postgres حقيقية — up ثم verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:15.19-alpine
+        env:
+          POSTGRES_USER: bot
+          POSTGRES_PASSWORD: ci_throwaway
+          POSTGRES_DB: telegram_shop_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bot -d telegram_shop_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: رفع الترحيلات الخمسة عشر (0014→0015 TSA معها)
+        env:
+          POSTGRES_CONTAINER: ""
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_USER: bot
+          POSTGRES_PASSWORD: ci_throwaway
+          POSTGRES_DB: telegram_shop_ci
+        run: python3 ops/db/migrate.py up
+      - name: التحقق من الوفاء (verify — أي انحراف = فشل)
+        env:
+          POSTGRES_CONTAINER: ""
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_USER: bot
+          POSTGRES_PASSWORD: ci_throwaway
+          POSTGRES_DB: telegram_shop_ci
+        run: python3 ops/db/migrate.py verify
+
+  security:
+    name: الأمن (SAST + SCA + أسرار + صورة)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Bandit (SAST بايثون)
+        run: |
+          pip install bandit
+          bandit -r . -x tests/ -lll
+
+      - name: Semgrep (SAST متقدم)
+        run: |
+          pip install semgrep
+          semgrep --config auto --error .
+
+      - name: pip-audit (SCA تبعيات بايثون)
+        run: |
+          pip install pip-audit
+          pip-audit -r requirements.txt --strict
+
+      - name: Gitleaks (مسح الأسرار في التاريخ)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Trivy (مسح نظام الملفات والصورة)
+        uses: aquasecurity/trivy-action@0.20.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: "1"

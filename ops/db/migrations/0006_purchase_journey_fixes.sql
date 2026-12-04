@@ -1,0 +1,40 @@
+-- ═══════════════════════════════════════════════════════════════════════════
+-- 0006_purchase_journey_fixes.sql — [PHASE_10 / المرحلة الأولى] إصلاحات رحلة
+-- الشراء الحرجة (خطة التطوير الاحترافية — المهمتان 1-1 و 1-3).
+-- ═══════════════════════════════════════════════════════════════════════════
+-- Two data-only columns on orders (E-01 + E-03 from the professional
+-- development plan):
+--
+--   orders.charname           — the player name (charname) the customer typed
+--                               during the purchase journey when the ALU pack
+--                               sets requiresCharName=true. Collected BEFORE
+--                               any balance deduction, verified inside the
+--                               name check (GET /api/check/game-check?...
+--                               &charname=) and passed to POST /api/v.1/create
+--                               as the "charname" field — its absence made
+--                               every requiresCharName pack fail with 400 and
+--                               refund instantly (E-01).
+--   orders.verified_nickname  — the nickname returned by a successful name
+--                               check, persisted ON the order at purchase
+--                               time. Completion notifications and delivery
+--                               data fall back to it when the finalizing
+--                               response (batch status poll or webhook)
+--                               carries no username — the most common runtime
+--                               path left success messages without the
+--                               account name (E-03).
+--
+-- NO new ForeignKeys (plan red line 11 — data columns only, the
+-- orders ↔ inventory_items cycle must not gain members).
+--
+-- Mirrored in database/models.py (Order) — the frozen snapshot
+-- ops/db/migrate_schema.py + ops/tests/test_migrations.py keep them in
+-- lockstep.
+--
+-- Idempotent (R-B3, the 0002/0005 pattern): IF NOT EXISTS everywhere — a
+-- no-op on fresh installs whose create_all already carries the columns.
+-- The runner owns transactions: no BEGIN/COMMIT in this file (ADR-0014).
+-- ═══════════════════════════════════════════════════════════════════════════
+
+-- orders — حقلا رحلة الشراء (اسم اللاعب + اللقب الموثّق)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS charname          VARCHAR(64)   NULL;  -- اسم اللاعب (requiresCharName)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS verified_nickname VARCHAR(128)  NULL;  -- اللقب الموثّق من فحص الاسم قبل الخصم

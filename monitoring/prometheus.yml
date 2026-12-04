@@ -1,0 +1,35 @@
+global:
+  scrape_interval: 15s
+
+# [Phase D / PLAN_V3 §Step D.4] Alert + recording rules (BackupStale,
+# DrillStale, DBDown, PoolSaturated, InstanceDown, …). Alert DELIVERY is the
+# bot watchdog + dashboards (ADR-0016 — no Alertmanager in this stack).
+rule_files:
+  - /etc/prometheus/prometheus-rules.yml
+
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  - job_name: 'telegram_bot'
+    static_configs:
+      - targets: ['bot:8080'] # [FIX: MED-01] health server يعمل على 8080 وليس 8000
+    # [G0fix6] /metrics محمي بـ HEALTH_API_KEY (VULN-6.13). النسخة المثبّتة
+    # prom/prometheus:v2.54.0 لا تدعم هيدرات مخصصة في الـ scrape (http_headers
+    # توفرت في 3.x فقط)، لذا نستخدم Bearer القياسي الذي تقبله health.py
+    # بنفس المفتاح. new_deployment.sh يستبدل __HEALTH_API_KEY__ بالمفتاح
+    # الحقيقي عند النشر (القالب في المستودع يبقى بلا أسرار).
+    authorization:
+      type: Bearer
+      credentials: __HEALTH_API_KEY__
+
+  - job_name: 'node_exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  # [Phase D / PLAN_V3 §Step D.1] PostgreSQL statistics via postgres-exporter
+  # (docker-compose.yml `postgres-exporter` service, pg_monitor-only role — R-D1).
+  - job_name: 'postgres-exporter'
+    static_configs:
+      - targets: ['postgres-exporter:9187']

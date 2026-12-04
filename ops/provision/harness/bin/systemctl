@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+echo "[fake-systemctl] $*" >> "$H/systemctl.log"
+exit 0

@@ -1,0 +1,168 @@
+# ops/fleet/templates/compose.platform.yml
+# Platform layer — المنصة المشتركة (تُشغَّل مرة واحدة على كل صندوق أسطول)
+# لا تتضمن أي بوت زبون — البوتات تُضاف عبر compose overlay منفصل لكل زبون
+# (tenants/<id>/docker-compose.overlay.yml — يكتبه botctl deploy حصراً).
+#
+# [PHASE_7 pre-flight / V2] إصلاحات الصندوق الحقيقي (R2G — docker compose
+# غير الـswarm، لا swarm stack deploy):
+#   1. الحدود بـ mem_limit/cpus/pids_limit (يفرضها docker compose فعلياً) —
+#      كانت deploy.resources.limits وهي صامتة التجاهل خارج swarm: تُقرأ
+#      «حدود موجودة» بينما الحاوية بلا أي حد. (overlay الزبون بنفس الإصلاح.)
+#   2. منافذ المُصدِّرين منشورة للعامة 9100/9187 كي يكشطها Prometheus
+#      المركزي على صندوق MinIO (PHASE_7 §15.3). المنافذ لا تحمل أسراراً؛
+#      /metrics للمُصدِّرين قياسي عام.
+#   3. node-exporter يركّب / الجذر للمضيف للقراءة فقط (--path.rootfs=/host)
+#      — بدونه يُصدّر مقاييس الحاوية نفسها لا المضيف، فتبدو المراقبة
+#      خضراء وهي عمياء (جذر متوقع لكل ملاحظات soak المتعلقة بالذاكرة).
+#   4. المتغيرات الحرجة بترميز ${VAR:?رسالة} — فشل صريح عند up لا تشغيل
+#      بصمت بقيم فارغة (مستخدم/كلمة سر مدير PG فارغة = postgres يقلع بثقة
+#      مصادقة مفتوحة داخل شبكة الأسطول).
+#   5. حاوية النسخ تركّب ./tenants:/tenants:ro (مُحمّل بيئة الأسطول يقرأ
+#      .env/keyring لكل زبون منها) + crontab الأسطول (dispatcher لكل زبون)
+#      بدل crontab النشر الواحد.
+#
+# الاستعمال عبر الغلاف (ينزل في جذر المستودع فيقرأ .env المنصة تلقائياً):
+#   ops/fleet/fleet-compose.sh up -d            # المنصة فقط
+#   ops/fleet/fleet-compose.sh --tenant t1 ps   # المنصة + overlay زبون
+
+services:
+  postgres:
+    image: postgres:15.19-alpine
+    container_name: fleet_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${PLATFORM_PG_ADMIN_USER:?PLATFORM_PG_ADMIN_USER missing in .env — generate with ops/fleet/scripts/make_platform_env.sh}
+      POSTGRES_PASSWORD: ${PLATFORM_PG_ADMIN_PASSWORD:?PLATFORM_PG_ADMIN_PASSWORD missing in .env — generate with ops/fleet/scripts/make_platform_env.sh}
+      POSTGRES_DB: postgres   # default DB — tenant DBs created by botctl only
+    volumes:
+      - platform_pg_data:/var/lib/postgresql/data
+      - ./ops/fleet/templates/pg-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fleet_network
+    # [V2] non-swarm enforceable limits (كانت deploy.resources — تُتجاهل
+    # بصمت خارج swarm؛ انظر رأس الملف)
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: fleet_redis
+    restart: always
+    command: >
+      sh -c "redis-server $${REDIS_PASSWORD:+--requirepass $${REDIS_PASSWORD}}"
+    # كلمة سر redis اختيارية (وضع التجربة بدونها مسموح — داخل شبكة الأسطول
+    # فقط ولا يُنشر منفذها للمضيف إطلاقاً)
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    volumes:
+      - platform_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli $${REDIS_PASSWORD:+-a $${REDIS_PASSWORD}} ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fleet_network
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 100
+
+  backup:
+    build:
+      context: .
+      dockerfile: ops/backup/Dockerfile
+    container_name: fleet_backup
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./ops:/ops:ro
+      # [V2] crontab الأسطول: dispatcher يدور على زبائن fleet.yml (لكل زبون
+      # backup.sh --deployment <id>) بدل crontاب النشر الواحد الذي كان
+      # يستدعي backup.sh بلا زبون — في FLEET_MODE يُرفض فوراً (fail-closed)
+      - ./ops/fleet/templates/fleet-backup.crontab:/etc/cron.d/backup:ro
+      - platform_backups:/backups
+      # [V2] شجرة الزبائن للقراءة فقط: .env/keyring لكل زبون (يقرؤها
+      # fleet_env_loader.sh داخل الحاوية؛ يكتب gpg نسخته في /tmp)
+      - ./tenants:/tenants:ro
+      - ./fleet.yml:/fleet.yml:ro   # read-only — botctl owns this file
+    env_file:
+      - .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      BACKUP_DIR: /backups
+      FLEET_MODE: "true"            # backup.sh → fleet_env_loader per tenant
+      FLEET_TENANTS_DIR: /tenants
+    healthcheck:
+      # نفس عقد النشر الواحد: المجدول حي + crontab مقروء (النتائج عبر
+      # state/doktor وليس عبر هذا الفحص)
+      test: ["CMD-SHELL", "test -r /etc/cron.d/backup && pgrep supercronic"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    networks:
+      - fleet_network
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 100
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: fleet_node_exporter
+    restart: unless-stopped
+    # [V2] مقاييس المضيف لا الحاوية: جذر المضيف للقراءة فقط + rootfs path
+    command:
+      - --path.rootfs=/host
+    volumes:
+      - /:/host:ro,rslave
+    # [V2] منشور للعامة كي يكشطه Prometheus المركزي (صندوق MinIO)
+    ports:
+      - "9100:9100"
+    networks:
+      - fleet_network
+    mem_limit: 64m
+    cpus: 0.2
+    pids_limit: 64
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: fleet_pg_exporter
+    restart: unless-stopped
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${PLATFORM_PG_ADMIN_USER:?PLATFORM_PG_ADMIN_USER missing in .env}:${PLATFORM_PG_ADMIN_PASSWORD:?PLATFORM_PG_ADMIN_PASSWORD missing in .env}@postgres:5432/postgres?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # [V2] منشور للعامة كي يكشطه Prometheus المركزي (صندوق MinIO)
+    ports:
+      - "9187:9187"
+    networks:
+      - fleet_network
+    mem_limit: 64m
+    cpus: 0.2
+    pids_limit: 64
+
+networks:
+  fleet_network:
+    driver: bridge
+
+volumes:
+  platform_pg_data:
+  platform_redis_data:
+  platform_backups:

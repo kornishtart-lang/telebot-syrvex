@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# [Phase G harness] thin wrapper: the REAL gpg runs (the batch keygen recipe
+# is proven for real — same recipe ops/ci/ci_bootstrap.sh uses in CI), with
+# two planted modes:
+#   gpg_fail  --gen-key exits 2
+#   gpg_2700  after a REAL genkey the homedir is left setgid 2700 — the
+#             GnuPG-2.4.4-as-root regression from the live G0 run; the kit's
+#             post-genkey normalization must bring it back to exactly 700
+H="${HARNESS_ROOT:?}"
+if [[ "$*" == *--gen-key* ]]; then
+    if [[ -f "$H/planted/gpg_fail" ]]; then
+        echo "[fake-gpg] planted keygen failure" >&2
+        exit 2
+    fi
+    if [[ -f "$H/planted/gpg_2700" ]]; then
+        # run the REAL genkey, then re-plant the regression: leave setgid
+        # (2700) on the homedir the way GnuPG 2.4.4 as root does on
+        # Ubuntu 24.04. GNU chmod 700 does NOT strip setgid on directories —
+        # the kit is required to normalize explicitly (chmod g-s).
+        /usr/bin/gpg "$@"
+        rc=$?
+        homedir=""
+        while [[ "$#" -gt 0 ]]; do
+            case "$1" in
+                --homedir) homedir="$2"; shift 2 ;;
+                *) shift ;;
+            esac
+        done
+        [[ -n "$homedir" ]] && chmod 2700 "$homedir" 2>/dev/null
+        exit "$rc"
+    fi
+fi
+exec /usr/bin/gpg "$@"

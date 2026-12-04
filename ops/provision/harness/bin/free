@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+total=8000
+[[ -f "$H/planted/low_ram" ]] && total=1500
+if [[ "${1:-}" == "-m" ]]; then
+    printf '               total        used        free      shared  buff/cache   available\n'
+    printf 'Mem:           %d          400        7000         100         600        7500\n' "$total"
+    printf 'Swap:             0           0           0\n'
+    exit 0
+fi
+exit 0

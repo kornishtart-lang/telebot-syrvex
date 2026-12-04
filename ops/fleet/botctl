@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# ops/fleet/botctl — غلاف طبقة التحكم بالأسطول (bash) → نواة Python.
+# ============================================================================
+# [PHASE_5_FLEET_CODE / Session A / A.1] ADR-0014: stdlib-only، بنفس نمط
+# ops/db/migrate.py. الغلاف يفحص المتطلبات ويحوّل التنفيذ إلى:
+#     python3 -m botctl_lib.commands <command> [args...] --fleet <fleet.yml>
+# من داخل ops/fleet/.
+#
+# القاعدة 2 (00_MASTER_PLAN): لا يُكتب .env ولا compose ولا fleet.yml يدوياً
+# إطلاقاً — botctl هو الواجهة الوحيدة، وfleet.yml هو مصدر الحقيقة الواحد.
+#
+# Exit codes (متطابقة مع botctl_lib/commands.py):
+#   0 نجاح                1 خطأ عام (usage/حالة/تحقق بنية)
+#   2 عزل مكسور            3 نسخة احتياطية مطلوبة/مفقودة
+#   4 تأكيد مطبوع ناقص/خاطئ  5 فشل تحقق (verify/restore)
+#
+# Usage: bash ops/fleet/botctl <command> [args...]
+#        bash ops/fleet/botctl --help          (قائمة الأوامر)
+#        bash ops/fleet/botctl <command> --help (مساعدة الأمر)
+# ============================================================================
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+FLEET_ROOT="$SELF_DIR"                            # ops/fleet (بيت botctl_lib)
+REPO_ROOT="$(cd "$FLEET_ROOT/../.." && pwd)"      # جذع المستودع
+FLEET_YML="${BOTCTL_FLEET_YML:-$REPO_ROOT/fleet.yml}"
+
+# ── الألوان (✓/✗/!) — نفس أسلوب bootstrap.sh ────────────────────────────────
+if [ -t 1 ]; then
+    C_G=$'\e[32m'; C_R=$'\e[31m'; C_Y=$'\e[33m'; C_B=$'\e[1m'; C_0=$'\e[0m'
+else
+    C_G=""; C_R=""; C_Y=""; C_B=""; C_0=""
+fi
+ok()    { printf '%s\n' "${C_G}✓${C_0} $*"; }
+fail()  { printf '%s\n' "${C_R}✗${C_0} $*" >&2; }
+warn()  { printf '%s\n' "${C_Y}!${C_0} $*" >&2; }
+
+usage() {
+    cat <<USAGE
+${C_B}botctl${C_0} — طبقة تحكم أسطول التأجير متعدد الزبائن (PHASE_5)
+
+الأوامر:
+  new <id> [--plan basic|pro] [--customer-label L]   زبون جديد (role/DB/Redis/GPG/.env)
+  deploy <id> [--version <tag>] [--canary]           تشغيل/ترقية (canary: زبون واحد أولاً)
+  suspend <id> [--grace-days N]                      إيقاف مؤقت — البيانات تبقى
+  resume <id>                                        استئناف بعد السداد
+  destroy <id> [--confirm-printed <token>]           تدمير محمي (نسخة نهائية + خزينة + توكن مطبوع)
+  doctor <id> [--sql] | --all                       فحص زبون واحد (العزل + الموارد + النسخ؛
+                                                     --sql: جداول المخطط بهوية دور الزبون؛
+                                                     --all: كل النشطين دفعة واحدة — soak PHASE_8)
+  status [id]                                        حالة كل الزبائن أو تفاصيل زبون واحد
+                                                     (الصف الجماعي يتضمن bk/dr = آخر نسخة/دريل)
+  list                                               قائمة الزبائن + حدودهم
+  backup <id> [--tier hourly|daily|manual]           نسخة فورية
+  restore <id> <backup_id>                           استعادة محمية (تحقق توقيع أولاً)
+  upgrade <id> <version>                             ترقية صورة البوت
+  import <id> --env <path>                           استيراد نشر SAFE_LAUNCH قائم كزبون أول
+
+أعلام عامة:
+  --fleet <path>    ملف fleet.yml (الافتراضي: جذع المستودع/fleet.yml)
+  --dry-run         طباعة ما سيُفعل فقط — لا أثر جانبي إطلاقاً (كل أوامر التغيير)
+  --help            هذه القائمة؛ <command> --help لكل أمر
+
+الصندوق الحقيقي (PHASE_7/PHASE_8):
+  ops/fleet/fleet-compose.sh up -d                 تشغيل المنصة (بعد .env المنصة)
+  ops/fleet/fleet-compose.sh --tenant <id> ps      أمر compose مع overlay الزبون
+  bash bringup/verify_bringup.sh --fleet           فحوص الـ18 على الصندوق
+  python3 ops/fleet/scripts/density_check.py       قياس الكثافة بعد كل زبون (GO/NO-GO)
+  bash ops/fleet/scripts/soak_daily.sh --day N/7   فحص اليومي خلال soak الـ7 أيام
+  bash ops/fleet/verify_gf3.sh [--min-active N]    بوابة G-F3 (المعايير الثمانية)
+USAGE
+}
+
+# ── فحوص المتطلبات ──────────────────────────────────────────────────────────
+# القاسية للأوامر المُغيِّرة (بدون --dry-run)؛ توضيحية في --dry-run (المرحلة
+# تُبنى وتُختبر بلا سيرفر — harness الجلسة D يستبدل docker بـ sim backends).
+has_dry_run() {
+    case " $* " in *" --dry-run "*) return 0 ;; *) return 1 ;; esac
+}
+
+MUTATING=" new deploy suspend resume destroy backup restore upgrade import "
+is_mutating() {
+    case "$MUTATING" in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+[ $# -eq 0 ] && { usage; exit 1; }
+if [ "$1" = "--help" ] || [ "$1" = "-h" ]; then usage; exit 0; fi
+CMD="${1:-}"
+
+if is_mutating "$CMD" && ! has_dry_run "$@"; then
+    # متطلب 1: fleet.yml (المصدر الوحيد للحقيقة) — يُنشأ تلقائياً بأول new.
+    if [ "$CMD" != "new" ] && [ ! -f "$FLEET_YML" ]; then
+        fail "fleet.yml غير موجود في: $FLEET_YML"
+        fail "ابدأ بـ: botctl new <id>  (ينشئ fleet.yml عند أول زبون)"
+        exit 1
+    fi
+    # متطلب 2: docker daemon — متطلب تشغيل حقيقي فقط (PHASE_7)؛ في المحاكاة
+    # والاختبارات تستبدله sim backends، وفي --dry-run نكتفي بالتحذير.
+    if ! command -v docker >/dev/null 2>&1; then
+        warn "docker غير متاح في هذه البيئة — الأوامر الحقيقية تعمل على صندوق الأسطول (PHASE_7)"
+    elif ! docker info >/dev/null 2>&1; then
+        warn "docker daemon لا يستجيب — تحقق من الخدمة قبل التشغيل الحقيقي"
+    fi
+fi
+
+# ── التنفيذ: النواة تحمل كل المنطق؛ الغلاف تحكم/فحص فقط ────────────────────
+cd "$FLEET_ROOT"
+exec python3 -m botctl_lib.commands "$@" --fleet "$FLEET_YML"

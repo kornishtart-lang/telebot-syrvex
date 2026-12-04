@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# [Phase G harness] no-op sleep — the kit's readiness retries run instantly,
+# so a planted failure doesn't burn the real 120 s budget.
+exit 0

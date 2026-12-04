@@ -1,0 +1,38 @@
+# .gitignore — استُرجع من قواعده الموثقة في STATE.md (V3-P1)
+# قواعد حظر الأسرار وملفات البيئة والنُسخ:
+
+# أسرار وبيئة
+.env
+.env.*
+ops.env
+env.customer
+*.gpg
+
+# بيانات ونسخ احتياطية
+*.db
+*.rdb
+backups/
+
+# تعدد المستأجرين والأسطول
+fleet.yml
+tenants/
+
+# أدوات الوكيل والبيئة المحلية (تسريب بيئة — لا علاقة له بالمشروع)
+skills/
+node_modules/
+
+# كاش وأدوات
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# محررات
+*.swp
+*.swo
+.idea/
+.vscode/

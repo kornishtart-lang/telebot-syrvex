@@ -1,0 +1,310 @@
+services:
+  bot:
+    build: .
+    container_name: telegram_shop_bot
+    restart: always
+    env_file:
+      - .env
+    depends_on:
+      db2:
+        condition: service_healthy
+      redis2:
+        condition: service_healthy
+    networks:
+      - shop_network
+    # [phase-0.T0.6] backupcmd group (GID 2999) — same group is created in the
+    # image (Dockerfile) and in ops/backup/Dockerfile. group_add ensures the
+    # running container's primary user (botuser) is also in group 2999 at the
+    # volume level, regardless of how the image's /etc/group was composed at
+    # build time (defensive against future base-image changes).
+    group_add:
+      - "2999"
+    # [phase-0.T0.8] Scoped env pins (mirror the backup sidecar pattern):
+    # compose `environment:` wins over env_file, so the container-internal
+    # view of the network peers is correct even when .env still says
+    # localhost (a common first-deployment mistake). The bot reads
+    # POSTGRES_HOST/REDIS_HOST from settings.py, which honors env vars.
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST:-db2}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      REDIS_HOST: ${REDIS_HOST:-redis2}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+    # VULN-6.17: Resource limits — single service cannot OOM the host.
+    # [phase-1.G0fix2] ALL caps (memory/cpus/pids) live ONLY in the
+    # deploy.resources.limits block. The legacy flat `pids_limit` beside a
+    # deploy block makes Docker Compose ≥ v5 abort the whole project
+    # ("can't set distinct values on 'pids_limit' and
+    # 'deploy.resources.limits.pids'"). Same values — one syntax.
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.5'
+          pids: 200
+        reservations:
+          memory: 256M
+    mem_swappiness: 0
+    # [Phase C / PLAN_V3 R12] The bot OBSERVES backups, it never writes them:
+    # backups volume is mounted READ-ONLY; its only write surface is the tiny
+    # backup_cmds volume holding the admin-trigger file (backup_trigger_poll.sh
+    # on the sidecar consumes it and writes the ack there).
+    volumes:
+      - backups:/backups:ro
+      - backup_cmds:/backup_cmds
+
+  db2:
+    # VULN-6.9: pinned version, not :latest
+    # [phase-0.T0.13] PG 15.4 → 15.19 — closes CVE-2026-19385 (pg_dump heap
+    # overflow, CVSS 8.8). Same 15.x major branch → in-place image swap is
+    # safe (no data migration, no restore required); see DEPLOYMENT_GUIDE.md
+    # "minor-version upgrade" runbook for the manual backup → stop → swap →
+    # migrate verify → restore-drill procedure.
+    image: postgres:15.19-alpine
+    container_name: telegram_shop_db2
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - shop_network
+    # VULN-6.17: Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '1.0'
+          pids: 200
+        reservations:
+          memory: 256M
+
+  redis2:
+    # VULN-6.9: pinned version
+    image: redis:7.2-alpine
+    container_name: telegram_shop_redis2
+    restart: always
+    # [FIX: CRIT-04] دعم كلمة مرور Redis — يمرر --requirepass فقط إذا كانت REDIS_PASSWORD محددة وغير فارغة
+    command: >
+      sh -c "redis-server $${REDIS_PASSWORD:+--requirepass $${REDIS_PASSWORD}}"
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+    # [FIX: DOCKER-01] إضافة volume لحفظ بيانات Redis عند الـ restart
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      # [FIX: CRIT-04] healthcheck يدعم AUTH عند وجود كلمة مرور
+      test: ["CMD-SHELL", "redis-cli ${REDIS_PASSWORD:+-a $REDIS_PASSWORD} ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - shop_network
+    # VULN-6.17: Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+          pids: 100
+        reservations:
+          memory: 64M
+
+  node-exporter:
+    # VULN-6.9: pinned version
+    image: prom/node-exporter:v1.8.2
+    container_name: telegram_shop_node_exporter
+    restart: unless-stopped
+    # [FIX: MED-02] إضافة node-exporter المفقودة — كانت مُعرَّفة في prometheus.yml بدون خدمة مقابلة
+    networks:
+      - shop_network
+    # VULN-6.17: Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: '0.25'
+          pids: 50
+
+  prometheus:
+    # VULN-6.9: pinned version
+    image: prom/prometheus:v2.54.0
+    container_name: telegram_shop_prometheus
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro  # VULN-6.17: read-only bind mount
+      # [Phase D / PLAN_V3 §Step D.4] alert + recording rules, read-only
+      - ./monitoring/prometheus-rules.yml:/etc/prometheus/prometheus-rules.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+    ports:
+      - "127.0.0.1:9090:9090"  # [FIX #10] ربط صريح على localhost فقط — يمنع كشف metrics للإنترنت
+    networks:
+      - shop_network
+    restart: unless-stopped
+    # VULN-6.17: Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+          pids: 100
+
+  grafana:
+    # VULN-6.9: pinned version
+    image: grafana/grafana:11.2.0
+    container_name: telegram_shop_grafana
+    ports:
+      - "127.0.0.1:3000:3000"  # [FIX #13] binding على localhost فقط — لا يُكشف للإنترنت
+    environment:
+      # VULN-6.10: no default — fails fast if GRAFANA_PASSWORD is not set
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:?GRAFANA_PASSWORD must be set}
+    # [Phase D / PLAN_V3 §Step D.4] Declarative provisioning, mounted
+    # READ-ONLY (R-D4): datasource + dashboard provider + the dashboards
+    # themselves. No credentials inside any of those files (R-D1) — the
+    # Grafana admin login keeps its fail-fast :? env pattern above.
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - shop_network
+    restart: unless-stopped
+    # VULN-6.17: Resource limits
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: '0.5'
+          pids: 100
+
+  # ── [Phase D / PLAN_V3 §Step D.1] PostgreSQL metrics exporter ───────────────
+  # Read-only monitoring (R-D1): the exporter connects as the bot_monitor role
+  # granted pg_monitor ONLY (provisioning runbook: docs/runbooks/db-monitoring.md)
+  # — it can read statistics views, never application rows, never write.
+  # Credentials come from .env via the scoped `environment:` block below
+  # (NOT env_file, NOT baked into any dashboard JSON — R-D1). No docker
+  # socket, pinned image, resource limits per house convention (R-D4/R12).
+  postgres-exporter:
+    # VULN-6.9 / R-D4: pinned version, not :latest
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    container_name: telegram_shop_pg_exporter
+    restart: unless-stopped
+    environment:
+      - DATA_SOURCE_NAME=postgresql://${PG_MONITOR_USER:?PG_MONITOR_USER must be set}:${PG_MONITOR_PASSWORD:?PG_MONITOR_PASSWORD must be set}@db2:5432/${POSTGRES_DB}?sslmode=disable
+    depends_on:
+      db2:
+        condition: service_healthy
+    networks:
+      - shop_network
+    # VULN-6.17 / R-D4: Resource limits — matches siblings' conventions
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+          cpus: '0.25'
+          pids: 50
+
+  # ── [Phase C / PLAN_V3] Backup automation sidecar ──────────────────────────
+  # Independent container so backups NEVER depend on bot uptime (ADR-0017).
+  # Runs supercronic (ops/backup/cron/backup.crontab) over the read-only /ops
+  # mount of the WHOLE ./ops tree — no application code baked into
+  # ops/backup/Dockerfile.
+  # No docker socket, ever (R12 least privilege). Telegram channel was the
+  # only off-site copy (ADR-0015); [V4 Phase C / ADR-0018] the authoritative
+  # off-site is now an S3-compatible cloud via rclone (env-only config).
+  # [V4 Phase B / PLAN_V4] mount target renamed /scripts → /ops with the
+  # ops/ relocation; env pins and volumes are otherwise unchanged.
+  # [V4 Phase C / PLAN_V4] added ./ops/cloud mount (ops/cloud/cloud_sync.sh)
+  # and the CLOUD_SYNC_SCRIPT env pin so backup.sh finds the uploader.
+  # [phase-0.T0.4] the two previously-nested per-subtree mounts were collapsed
+  # into a single whole-tree mount (see the volumes: block below). The unified
+  # mount surfaces ops/backup, ops/cloud, ops/db, etc. all under /ops/* — the
+  # crontab paths and CLOUD_SYNC_SCRIPT env pin still resolve correctly.
+  backup:
+    build:
+      context: .
+      dockerfile: ops/backup/Dockerfile
+    container_name: telegram_shop_backup
+    restart: unless-stopped
+    depends_on:
+      db2:
+        condition: service_healthy
+    volumes:
+      - ./ops:/ops:ro
+      - ./ops/backup/cron/backup.crontab:/etc/cron.d/backup:ro
+      - backups:/backups
+      - backup_cmds:/backup_cmds
+      - ${BACKUP_GPG_HOME:-/opt/bot/backup-keys}:/gnupg
+    env_file:
+      - .env
+    # [phase-0.T0.6] backupcmd group (GID 2999) — defensive alongside the
+    # image-level group creation in ops/backup/Dockerfile.
+    group_add:
+      - "2999"
+    # [Phase C / R12] Scoped env: compose `environment:` wins over env_file —
+    # these pins describe the CONTAINER-INTERNAL view (compose network names
+    # + volume mount targets), regardless of how the host-oriented .env words
+    # them. POSTGRES_HOST=db2 is the network peer; BACKUP_DIR/BACKUP_GPG_HOME
+    # are the volume mount targets; REDIS_HOST=redis2 for
+    # ops/backup/redis_backup.sh.
+    # [V4 Phase C] CLOUD_SYNC_SCRIPT: the sidecar mount puts cloud_sync.sh at
+    # /ops/cloud/cloud_sync.sh; backup.sh auto-detects it but the env pin
+    # makes the sidecar layout explicit.
+    # [PHASE_2 / P2.2] no pin needed for ops/cloud/central_sync.sh — the cron
+    # line invokes its absolute /ops path directly (like every other cron
+    # job); its RCLONE_CONFIG_CENTRAL_* + BACKUP_CENTRAL_* inputs arrive via
+    # env_file: .env above, exactly like the offsite remote.
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST:-db2}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
+      REDIS_HOST: ${REDIS_HOST:-redis2}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      BACKUP_DIR: /backups
+      BACKUP_GPG_HOME: /gnupg
+      DRILL_DB: ${DRILL_DB:-shopbot_drill}
+      CLOUD_SYNC_SCRIPT: /ops/cloud/cloud_sync.sh
+    networks:
+      - shop_network
+    # VULN-6.17: Resource limits — matches siblings' conventions
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+          pids: 100
+    # [Phase F / PLAN_V3 §Step F.1.1] Sidecar healthcheck (check 13): the
+    # scheduler process must be alive AND its crontab mounted. Purely
+    # sidecar-internal — no DB coupling (db2 carries its own healthcheck;
+    # job OUTCOMES are reported through backup_state.json / drill_state.json
+    # and the watchdog, not through this probe). busybox `pgrep` and `test`
+    # are both present on alpine:3.20; supercronic is PID 1's child, so a
+    # dead scheduler fails the probe even while tini still reaps.
+    healthcheck:
+      test: ["CMD-SHELL", "test -r /etc/cron.d/backup && pgrep supercronic"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    # [Phase C] json-file rotation replaces the retired host-side
+    # logrotate_bot_backup (docker handles log rotation now).
+    # [V4 Phase B] the sidecar's scripts mount is /ops (see above).
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  shop_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:  # [FIX: DOCKER-01] volume دائم لـ Redis
+  backups:        # [Phase C] encrypted artifacts + backup_state.json/drill_state.json
+  backup_cmds:    # [Phase C] admin trigger files only (bot→sidecar protocol)

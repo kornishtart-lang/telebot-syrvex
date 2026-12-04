@@ -1,0 +1,214 @@
+# docker-compose.ci.yml — [V4 Phase F / PLAN_V4 §Step F.1 / ADR-0021]
+# ============================================================================
+# CI STAGING override — GitHub Actions is the authoritative pre-launch test
+# bed (R14): the owner has no local Docker and no server; this file brings up
+# the REAL subsystem stack on the runner exactly like production (R-F2), on
+# ONE compose network, with NO GitHub `services:` block.
+#
+# Merge (the staging entrypoint — see .github/workflows/staging.yml):
+#   docker compose -f docker-compose.yml -f docker-compose.ci.yml \
+#     -p ci_bot up -d --build
+#
+# Mirrors docker-compose.test-bot.yml isolation (same reason, R-F1 class):
+# the base file hardcodes `container_name: telegram_shop_*`; an explicit
+# container_name is NOT re-prefixed by the project name, so every service is
+# re-homed onto ci_bot-* here. Service KEYS stay unchanged (in-network DNS +
+# monitoring/prometheus.yml scrape targets keep resolving).
+#
+# ADR-0021 decisions baked into this file (do not relitigate):
+#   * BOT SERVICE EXCLUDED — `profiles: ["disabled"]` removes it from the
+#     default-activated merge: a fake-token bot would poll Telegram forever
+#     and poison the log-scan gate. Bot logic is covered by the 755-test
+#     battery + the optional secret-gated `live-bot-smoke` job.
+#   * MinIO is the S3 stand-in (same API as the production rclone remote).
+#   * The ONLY published port in the whole merge is MinIO's, bound to the
+#     runner's loopback (127.0.0.1) — runner-side asserts reach the stack via
+#     the compose network + `docker compose exec`, never via extra ports.
+#
+# CI-only helpers (not part of the production stack, not grafted — see
+# ops/README.md §ci-staging):
+#   * minio       — the S3-compatible stand-in (RELEASE-pinned, R-F5).
+#   * metrics     — a CI bridge exposing the REAL backup-state gauges via the
+#     REAL render path (monitoring/backup_metrics.render_backup_metrics) so
+#     prometheus's unchanged `telegram_bot` job (target bot:8080, network
+#     alias) still serves backup_last_success_timestamp with the bot absent.
+#     No aiogram, no Telegram calls, no polling — the ADR-0021 noise
+#     rationale is preserved.
+#   * db-init     — one-shot app-image helper (runs `true` under `up -d`,
+#     harmlessly exited) used for `compose run --rm db-init python …`:
+#     init_db (create_all boot path) + scripts/seed_drill_data.py inside the
+#     network. It never runs main.py — no polling noise.
+#
+# GPG keys in CI are EPHEMERAL (R-F1): /gnupg is the named volume ci_gnupg
+# (NOT a host bind) — the keypair is generated inside the sidecar by
+# ops/ci/ci_bootstrap.sh and destroyed by `down -v`. No real keys ever touch
+# the runner.
+#
+# Rollback (destroys ONLY the CI stack + its volumes incl. the GPG key):
+#   docker compose -f docker-compose.yml -f docker-compose.ci.yml \
+#     -p ci_bot down -v --remove-orphans
+# ============================================================================
+name: ci_bot
+
+services:
+  # ── ADR-0021: the bot is REMOVED from the default merge ────────────────────
+  # `docker compose config` (no --profile) drops inactive-profile services, so
+  # the merged config shows ZERO bot service and ZERO telegram_shop_* names.
+  # The container_name override is belt-and-braces: even a compose version
+  # that kept profiled services in `config` output would show no prod name.
+  bot:
+    profiles: ["disabled"]
+    container_name: ci_bot-bot-disabled
+
+  db2:
+    container_name: ci_bot-db2
+    # CI: no ports — the runner reaches the DB only via `docker compose exec`
+    # (R-F2); migrate.py runs in docker-exec mode (POSTGRES_CONTAINER=ci_bot-db2).
+
+  redis2:
+    container_name: ci_bot-redis2
+
+  node-exporter:
+    container_name: ci_bot-node-exporter
+
+  prometheus:
+    container_name: ci_bot-prometheus
+    # CI: no ports — the metrics gate queries the API inside the network
+    # (`docker compose exec prometheus wget -qO- localhost:9090/...`).
+    # `!override []` (compose ≥ v2.24) REPLACES the base loopback publish:
+    # plain merge is ADDITIVE for ports and could never remove it.
+    ports: !override []
+
+  grafana:
+    container_name: ci_bot-grafana
+    # CI: no ports — grafana boots for stack fidelity only; no dashboards are
+    # asserted here (the subsystem job proves scraping, not rendering).
+    # `!override []` — same additive-ports reason as prometheus above.
+    ports: !override []
+
+  postgres-exporter:
+    container_name: ci_bot-pg_exporter
+
+  backup:
+    container_name: ci_bot-backup
+    volumes:
+      # Target-keyed overrides of the base mounts (compose merges volumes by
+      # container path — these entries REPLACE the base ones):
+      #   /gnupg → named volume ci_gnupg (ephemeral GPG keys, R-F1; the base
+      #            bind ${BACKUP_GPG_HOME} is a HOST path that must not be
+      #            used on a shared runner).
+      #   /backups + /backup_cmds stay named volumes (exactly like base) —
+      #            the runner interacts ONLY through `docker compose exec`
+      #            (the documented file protocols) and `docker compose cp`
+      #            for artifact collection. No host permission coupling.
+      - ci_gnupg:/gnupg
+    environment:
+      # CI: the guarded-restore smoke runs TWO restore variants back-to-back
+      # (happy + corrupted) — the 10-min operator rate limit would refuse the
+      # second. CI is single-tenant and scripted: limit disabled (documented
+      # deviation in docs/phases/V4_EXECUTION_LOG.md §Phase F).
+      RESTORE_RATE_LIMIT_MINUTES: "0"
+
+  # ── CI-only: the S3 stand-in (ADR-0021) ────────────────────────────────────
+  minio:
+    # Docker tags cannot contain colons — MinIO publishes the image tag with
+    # hyphens where the GitHub release name has colons (verified format:
+    # RELEASE.2024-10-13T13-34-11Z etc.).
+    image: minio/minio:RELEASE.2024-09-13T20-26-42Z   # R-F5: RELEASE-pinned
+    container_name: ci_bot-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER must be set (CI throwaway)}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD must be set (CI throwaway)}
+    # The ONLY published port in the merge — loopback of the runner alone, so
+    # runner-side rclone asserts can reach the bucket. Nothing else publishes.
+    ports:
+      - "127.0.0.1:${CI_MINIO_PORT:-9100}:9000"
+    volumes:
+      - ci_minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    networks:
+      - shop_network
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          pids: 100
+
+  # ── CI-only: metrics bridge (backup-state gauges without the bot) ──────────
+  # Serves render_backup_metrics() (the REAL production render path reading
+  # /backups/backup_state.json) on :8080 with the network alias `bot`, so the
+  # UNCHANGED monitoring/prometheus.yml `telegram_bot` job keeps working.
+  # Unauthenticated by design: CI-only, throwaway network, secret-free gauges
+  # (R11: state files carry names/sizes/timestamps only). The production bot's
+  # VULN-6.13 /metrics auth is untouched — this is a different process.
+  metrics:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ci_bot-metrics
+    command: ["python", "/ci/metrics_bridge.py"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PYTHONPATH: /app
+    volumes:
+      - ./ops/ci:/ci:ro
+      # the SAME `backups` volume the sidecar writes to (declared in the base
+      # file) — read-only here, exactly like the production bot's mount.
+      - backups:/backups:ro
+    networks:
+      shop_network:
+        aliases:
+          - bot
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          pids: 50
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/health',timeout=5).status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── CI-only: one-shot app-image helper (init_db + seed inside the network) ─
+  # `up -d` starts it, it runs `true` under tini and exits 0 (harmless). The
+  # workflow then uses `docker compose run --rm db-init python …` for the boot
+  # path (database.manager.init_db) and scripts/seed_drill_data.py — the bot
+  # SERVICE stays excluded (ADR-0021): this helper never runs main.py, never
+  # polls Telegram, holds no real token.
+  db-init:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ci_bot-db-init
+    command: ["true"]
+    restart: "no"
+    env_file:
+      - .env
+    depends_on:
+      db2:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/scripts:ro
+    networks:
+      - shop_network
+
+networks:
+  shop_network:
+    driver: bridge
+
+volumes:
+  ci_gnupg:        # ephemeral GPG keypair (generated in-container, R-F1)
+  ci_minio_data:   # throwaway S3 objects
+  # `backups`, `backup_cmds`, `postgres_data`, `redis_data` are declared in
+  # the base docker-compose.yml and reused as-is (compose merges the
+  # top-level volumes maps by key).

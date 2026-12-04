@@ -1,0 +1,13 @@
+# .coveragerc — VULN-6.3: fail_under 35 (baseline Phase 7; 70% هدف Phase 8+)
+[run]
+source = .
+omit =
+    tests/*
+    ops/*
+    scripts/*
+    conftest.py
+    main.py
+
+[report]
+fail_under = 35
+show_missing = False

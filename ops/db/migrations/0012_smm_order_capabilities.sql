@@ -1,0 +1,33 @@
+-- ═══════════════════════════════════════════════════════════════════════════
+-- 0012_smm_order_capabilities.sql — [NAV-CAT v3.0 / المرحلة 1 — المهمة 1.10]
+-- عمودا قدرات الخدمة على صف طلب SMM (P-56: إحياء التعبئة الميتة).
+-- ═══════════════════════════════════════════════════════════════════════════
+-- الجذر: ``order.refill_capable = False`` كان يُضبط يدوياً في المعالج فيتعطل
+-- شرط عرض زر التعبئة، بينما المعالج الكامل (smm_ord:refill) كود ميت،
+-- وقدرتا service_refill/service_cancel كانتا تُخزَّنان في FSM عند اختيار
+-- الخدمة بلا أي قارئ. الحل: تجميد القدرتين على صف الطلب وقت
+-- execute_purchase (عمودان منطقيان — **بيانات فقط لا منطق مالي**، ضمن
+-- الاستثناء الموثق في الخطة الشاملة 5.1-3) وبناء بطاقة الطلب منهما:
+--   smm_orders.service_refill  BOOLEAN NOT NULL DEFAULT FALSE — الخدمة تدعم التعبئة وقت الشراء
+--   smm_orders.service_cancel  BOOLEAN NOT NULL DEFAULT FALSE — الخدمة تدعم الإلغاء وقت الشراء
+--
+-- الطلبات الموجودة قبل هذا الترحيل = FALSE (محافظة): زر التعبئة/الإلغاء لا
+-- يظهر لها — لا نُفترض القدرة بعد الحقيقة. الطلبات الجديدة تُخزَّن قدرتها
+-- الفعلية من الكتالوج لحظة الشراء فتبقى البطاقة صحيحة حتى لو تغيّر
+-- الكتالوج أو مُسحت FSM لاحقاً.
+--
+-- NO منطق مالي هنا — بيانات عرض صرفة. NO FK وNO index (الأزرار تُبنى من
+-- صف الطلب المُقفل بالمعرف أصلاً).
+--
+-- Mirrored in modules/smm/models/smm_order.py (SmmOrder) — the frozen
+-- snapshot ops/db/migrate_schema.py + ops/tests/test_migrations.py keep them
+-- in lockstep.
+--
+-- Idempotent (R-B3, نمط 0002/0005/0006/0009): IF NOT EXISTS — no-op على
+-- تثبيتات جديدة يُنشئ init_db (create_all) العمودين نفسهما مسبقاً.
+-- العدّاء يملك المعاملات: لا BEGIN/COMMIT في هذا الملف (ADR-0014).
+-- ═══════════════════════════════════════════════════════════════════════════
+
+-- قدرات الخدمة المجمَّدة وقت الشراء (بيانات عرض فقط — لا منطق مالي)
+ALTER TABLE smm_orders ADD COLUMN IF NOT EXISTS service_refill BOOLEAN NOT NULL DEFAULT FALSE;  -- الخدمة تدعم refill وقت الشراء
+ALTER TABLE smm_orders ADD COLUMN IF NOT EXISTS service_cancel BOOLEAN NOT NULL DEFAULT FALSE;  -- الخدمة تدعم cancel وقت الشراء

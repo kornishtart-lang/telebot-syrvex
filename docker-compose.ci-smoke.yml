@@ -1,0 +1,55 @@
+# docker-compose.ci-smoke.yml — [V4 Phase F / PLAN_V4 §Step F.2 / ADR-0021]
+# ============================================================================
+# live-bot-smoke isolation override — the OPTIONAL secret-gated job that
+# boots the REAL bot for ~60 s against a real PostgreSQL + Redis pair using
+# the operator-provided TELEGRAM_TEST_TOKEN (never logged, never echoed —
+# R-F1) and asserts getMe + polling-mode (no webhook conflict) + clean logs.
+#
+# DESIGN CHOICE (documented per the Phase F contract): a MINIMAL db+redis
+# pair + bot — NOT the full subsystem stack. The backup/monitoring services
+# are profiled out: this job proves the BOT's external surface (Telegram
+# API + boot path + DB wiring), while the backup chain is proven by the
+# `subsystem` job. Everything not needed here is removed, not silenced.
+#
+# Merge (the live-bot-smoke entrypoint):
+#   docker compose -f docker-compose.yml -f docker-compose.ci-smoke.yml \
+#     -p ci_smoke up -d --build
+#
+# Same isolation pattern as docker-compose.ci.yml (ci_smoke-* names, zero
+# telegram_shop_* collisions, project ci_smoke). The base bot service is
+# KEPT — this is the one CI job where the bot belongs. ZERO published ports:
+# all assertions run via `docker compose exec` / `docker logs` and outbound
+# HTTPS from the runner to api.telegram.org (getMe/getWebhookInfo).
+# ============================================================================
+name: ci_smoke
+
+services:
+  bot:
+    container_name: ci_smoke-bot
+    # No ports: /health probing happens via the image's own HEALTHCHECK and
+    # `docker inspect` — nothing is exposed to the runner's loopback either.
+
+  db2:
+    container_name: ci_smoke-db2
+    # No ports: migrate.py runs on the runner in docker-exec mode
+    # (POSTGRES_CONTAINER=ci_smoke-db2 in the smoke .env).
+
+  redis2:
+    container_name: ci_smoke-redis2
+
+  # ── not part of the smoke surface: profiled out of the default merge ────────
+  backup:
+    profiles: ["disabled"]
+    container_name: ci_smoke-backup-disabled
+  node-exporter:
+    profiles: ["disabled"]
+    container_name: ci_smoke-node-exporter-disabled
+  prometheus:
+    profiles: ["disabled"]
+    container_name: ci_smoke-prometheus-disabled
+  grafana:
+    profiles: ["disabled"]
+    container_name: ci_smoke-grafana-disabled
+  postgres-exporter:
+    profiles: ["disabled"]
+    container_name: ci_smoke-pg_exporter-disabled

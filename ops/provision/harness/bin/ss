@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+printf 'State  Recv-Q Send-Q Local Address:Port  Peer Address:Port\n'
+printf 'LISTEN 0      128        0.0.0.0:22         0.0.0.0:*\n'
+if [[ -f "$H/planted/port_busy" ]]; then
+    printf 'LISTEN 0      128        0.0.0.0:3000       0.0.0.0:*\n'
+fi
+exit 0

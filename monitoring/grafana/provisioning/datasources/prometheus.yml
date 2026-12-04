@@ -1,0 +1,19 @@
+# Grafana datasource provisioning — [Phase D / PLAN_V3 §Step D.4]
+# Points at the in-network Prometheus (docker-compose.yml `prometheus`
+# service). No credentials here: dashboards and datasources contain NO
+# secrets (R-D1) — Grafana's own admin login stays behind its fail-fast
+# GRAFANA_PASSWORD (:?) compose pattern.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: prometheus
+    # access mode intentionally omitted: Grafana's default is server-side
+    # fetching (the Grafana container reaches prometheus:9090 over the
+    # compose network — browsers never see the internal hostname).
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s  # matches the global scrape_interval

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+echo "[fake-useradd] $*" >> "$H/useradd.log"
+if [[ -f "$H/planted/useradd_fail" ]]; then
+    echo "[fake-useradd] planted failure" >&2
+    exit 1
+fi
+exit 0

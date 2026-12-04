@@ -1,0 +1,38 @@
+# fleet.yml — مصدر الحقيقة الواحد للأسطول
+# لا أسرار هنا. الأسرار تُولَّد بالبناء لكل زبون.
+# هذا الملف نموذج فقط — botctl new ينشئ fleet.yml حقيقياً عند أول زبون.
+
+fleet:
+  version: 1
+  box_id: fleet-box-01          # معرف صندوق الأسطول
+  box_secret: ""                # يُولَّد آلياً عند أول botctl new (HMAC لتوكنات التدمير) — لا يُطبع
+  platform:
+    postgres_image: postgres:15.19-alpine
+    redis_image: redis:7.2-alpine
+    backup_image: shopbot/backup:4.0.0
+    central_minio_endpoint: https://minio.example.com:9000
+    central_minio_bucket: shopbot-central
+
+tenants:
+  - id: customer-ali
+    state: pending              # pending | active | suspended | destroyed
+    plan: basic                 # basic | pro
+    pg_database: shopbot_customer_ali
+    pg_role: tenant_customer_ali_user
+    redis_db_index: 0
+    gpg_key_id: ""             # يُملأ بعد الإنشاء
+    cloud_path: offsite:shopbot-central/customer-ali/backups
+    vault_path: offsite:shopbot-central/customer-ali/vault
+    created_at: ""
+    last_backup_at: ""
+    last_drill_at: ""
+    limits:
+      memory: 384M
+      cpus: '0.3'
+      pids: 80
+      pg_connection_limit: 10
+      pg_statement_timeout: 30000   # ms
+    backup_schedule:
+      hourly: "45 * * * *"
+      daily: "0 3 * * *"
+      drill_monthly: "0 4 1 * *"     # أول كل شهر الساعة 4 صباحاً

@@ -1,0 +1,389 @@
+import logging
+from html import escape
+from typing import Any
+from aiogram import Router, types, F
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+from services.payment_service import payment_service
+from services.permission_service import permission_service
+from utils.translations import get_text, get_user_language
+from modules.admin.handlers.admin_panel import admin_panel
+
+router = Router()
+logger = logging.getLogger(__name__)
+
+class PaymentMethodStates(StatesGroup):
+    waiting_for_name = State()
+    waiting_for_details = State()
+    waiting_for_code = State()          # [PLAN_TSA / ج-9] الخطوة الرابعة: نوع الطريقة
+    waiting_for_edit_name = State()
+    waiting_for_edit_details = State()
+    waiting_for_edit_status = State()
+    waiting_for_edit_code = State()    # [PLAN_TSA / ج-9] زر [⚙️ نوع الطريقة] عند التحرير
+
+async def _display_payment_methods_list(update_obj: types.Message | types.CallbackQuery, user: Any, edit_message: bool = False):
+    try:
+        lang = get_user_language(user)
+        # عرض الطرق الموجودة والنشطة فقط؛ الحذف الإداري أصبح حذفاً حقيقياً لا تعطيل علاقة عرضية.
+        methods = await payment_service.get_all_payment_methods(only_active=False) # عرض الكل للإدارة
+        
+        builder = InlineKeyboardBuilder()
+        
+        for m in methods:
+            # [NAV-CAT v3.0 / المرحلة 5 — 5.16/P-72-ب] زر الحذف يقود لشاشة
+            # تأكيد (ap_del_ask_) بنمط adm_coup_delconf_ القائم — كان الحذف
+            # فورياً من أول ضغطة.
+            if m.is_active:
+                # طريقة نشطة: زر تعديل + زر حذف
+                builder.row(
+                    types.InlineKeyboardButton(text=f"✅ {escape(m.name)}", callback_data=f"ap_edit_{m.id}"),
+                    types.InlineKeyboardButton(text=get_text("adm_paym_delete_btn", lang), callback_data=f"ap_del_ask_{m.id}")
+                )
+            else:
+                # FIX BUG-SEC-004: طريقة معطّلة — زر تعديل + زر حذف نهائي
+                builder.row(
+                    types.InlineKeyboardButton(text=f"🚫 {escape(m.name)} ({get_text('adm_paym_disabled_label', lang)})", callback_data=f"ap_edit_{m.id}"),
+                    types.InlineKeyboardButton(text=get_text("adm_paym_delete_final_btn", lang), callback_data=f"ap_del_ask_{m.id}")
+                )
+        
+        builder.row(types.InlineKeyboardButton(text=get_text("adm_paym_add_btn", lang), callback_data="ap_add"))
+        builder.row(types.InlineKeyboardButton(text=get_text("btn_back", lang), callback_data="adm_main_back"))
+        
+        text = get_text("adm_paym_title", lang)
+        if edit_message and isinstance(update_obj, types.CallbackQuery):
+            await update_obj.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        elif isinstance(update_obj, types.Message):
+            await update_obj.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        elif isinstance(update_obj, types.CallbackQuery):
+            await update_obj.message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+    except Exception as e:
+        logger.error(f"Error in _display_payment_methods_list: {e}")
+        if isinstance(update_obj, types.CallbackQuery):
+            await update_obj.answer(get_text("err_internal_error", lang), show_alert=True)
+        elif isinstance(update_obj, types.Message):
+            await update_obj.answer(get_text("err_internal_error", lang))
+
+@router.callback_query(F.data == "adm_paym")
+async def admin_payment_methods_main(callback: types.CallbackQuery, user: Any):
+    try:
+        lang = get_user_language(user)
+        if not permission_service.has_permission(user.role, "manage_payment_methods"):
+            return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
+        await _display_payment_methods_list(callback, user, edit_message=True)
+    except Exception as e:
+        logger.error(f"Error in admin_payment_methods_main: {e}")
+        await callback.answer(get_text("err_internal_error", get_user_language(user)), show_alert=True)
+
+@router.callback_query(F.data == "ap_add")
+async def admin_add_pay_start(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    try:
+        lang = get_user_language(user)
+        if not permission_service.has_permission(user.role, "manage_payment_methods"):
+            return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
+        await state.set_state(PaymentMethodStates.waiting_for_name)
+        await callback.message.edit_text(get_text("adm_paym_name_prompt", lang))
+    except Exception as e:
+        logger.error(f"Error in admin_add_pay_start: {e}")
+        await callback.answer(get_text("err_internal_error", get_user_language(user)), show_alert=True)
+
+@router.message(PaymentMethodStates.waiting_for_name)
+async def admin_add_pay_name(message: types.Message, state: FSMContext, user: Any):
+    try:
+        lang = get_user_language(user)
+        if not permission_service.has_permission(user.role, "manage_payment_methods"):  # [HIGH-6 FIX] فحص صلاحية داخل FSM
+            await state.clear()
+            return await message.answer(get_text("err_no_permission", lang))
+        await state.update_data(name=message.text.strip())
+        await state.set_state(PaymentMethodStates.waiting_for_details)
+        # [FINAL-FIX MOD-029] نطلب من الأدمن وصفاً إنجليزياً ليُمرَّر لـ add_payment_method.
+        # الكود القديم كان يخزن الوصف الذي يُدخله الأدمن في حقل description_ar فقط،
+        # ويترك description_en = NULL، فيرى المستخدمون الإنجليز وصفاً فارغاً.
+        # الآن نطلب وصفين منفصلين، ونخزن الـ en صراحةً.
+        await message.answer(get_text("adm_paym_details_prompt", lang))
+    except Exception as e:
+        logger.error(f"Error in admin_add_pay_name: {e}")
+        await message.answer(get_text("err_internal_error", get_user_language(user)))
+        await state.clear()
+
+@router.message(PaymentMethodStates.waiting_for_details)
+async def admin_add_pay_finish(message: types.Message, state: FSMContext, user: Any):
+    try:
+        lang = get_user_language(user)
+        if not permission_service.has_permission(user.role, "manage_payment_methods"):  # [HIGH-6 FIX] فحص صلاحية داخل FSM
+            await state.clear()
+            return await message.answer(get_text("err_no_permission", lang))
+        # [PLAN_TSA / ج-9] الخطوة الرابعة: اختيار نوع الطريقة — الحفظ بعد
+        # الاختيار في handlers/payments_code.py (بلا كود = يدوي كما اليوم R13)
+        from handlers.payments_code import show_code_choice
+        await show_code_choice(message, state, lang)
+    except Exception as e:
+        logger.error(f"Error in admin_add_pay_finish: {type(e).__name__}")
+        await message.answer(get_text("adm_paym_add_failed", get_user_language(user)))
+
+@router.callback_query(F.data.startswith("ap_del_ask_"))
+@router.callback_query(F.data.startswith("ap_del_"))
+async def admin_delete_pay_confirm(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    """[NAV-CAT v3.0 / المرحلة 5 — 5.16/P-72-ب] شاشة تأكيد قبل حذف طريقة
+    الدفع (نمط adm_coup_delconf_ القائم) — الكولباك القديم ap_del_{id} من
+    الرسائل المعلقة يقود للتأكيد نفسه (لا حذف فوري من أي سطح)."""
+    lang = get_user_language(user)
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
+    try:
+        # استخراج المعرف بشكل آمن — ap_del_ask_{id} أو ap_del_{id}
+        parts = callback.data.split("_")
+        method_id = None
+        for part in parts[2:]:
+            if part.isdigit():
+                method_id = int(part)
+                break
+        if method_id is None:
+            # إذا كان callback داخلي مثل ap_edit_name، نحاول جلبه من state
+            data = await state.get_data()
+            method_id = data.get("method_id")
+        if not method_id:
+            return await callback.answer(get_text("adm_paym_delete_failed", lang))
+        method = await payment_service.get_payment_method_by_id(method_id)
+        name = escape(method.name) if method else str(method_id)
+        builder = InlineKeyboardBuilder()
+        builder.row(types.InlineKeyboardButton(
+            text=get_text("adm_paym_del_confirm_btn", lang),
+            callback_data=f"ap_delconf_{method_id}"))
+        builder.row(types.InlineKeyboardButton(
+            text=get_text("btn_cancel", lang), callback_data="adm_paym"))
+        await callback.message.edit_text(
+            get_text("adm_paym_del_confirm_title", lang, name=name),
+            reply_markup=builder.as_markup(), parse_mode="HTML")
+        await callback.answer()
+    except Exception as e:
+        logger.error(f"Error in admin_delete_pay_confirm: {type(e).__name__}")
+        await callback.answer(get_text("adm_paym_delete_failed", lang))
+
+
+@router.callback_query(F.data.startswith("ap_delconf_"))
+async def admin_delete_pay_execute(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    """تنفيذ الحذف بعد التأكيد (5.16)."""
+    lang = get_user_language(user)
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
+    try:
+        # استخراج المعرف بشكل آمن
+        parts = callback.data.split("_")
+        method_id = None
+        for part in parts[2:]:
+            if part.isdigit():
+                method_id = int(part)
+                break
+        if method_id is None:
+            # إذا كان callback داخلي مثل ap_edit_name، نحاول جلبه من state
+            data = await state.get_data()
+            method_id = data.get("method_id")
+        success = await payment_service.delete_payment_method(method_id, callback.from_user.id)
+        if not success:
+            return await callback.answer(get_text("adm_paym_delete_failed", lang))
+        await callback.answer(get_text("adm_paym_delete_success", lang), show_alert=True)
+        await _display_payment_methods_list(callback, user, edit_message=True)
+    except Exception as e:
+        logger.error(f"Error in admin_delete_pay_execute: {type(e).__name__}")
+        await callback.answer(get_text("adm_paym_delete_failed", lang))
+
+@router.callback_query(F.data == "adm_main_back")
+async def payment_back_to_admin(callback: types.CallbackQuery, user: Any):
+    """العودة للوحة الإدارة من قائمة طرق الدفع"""
+    try:
+        await admin_panel(callback, user)
+    except Exception as e:
+        logger.error(f"خطأ في payment_back_to_admin: {e}")
+        await callback.answer("❌ خطأ.")
+
+@router.callback_query(F.data.startswith("ap_edit_") & ~F.data.in_(["ap_edit_name", "ap_edit_details"]))
+async def admin_edit_pay_start(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    try:
+        if not permission_service.has_permission(user.role, "manage_payment_methods"):
+            return await callback.answer("⛔ ليس لديك صلاحية.", show_alert=True)
+        # استخراج المعرف بشكل آمن
+        parts = callback.data.split("_")
+        if len(parts) < 3 or not parts[2].isdigit():
+            # إذا كان callback داخلي مثل ap_edit_name، نحاول جلبه من state
+            data = await state.get_data()
+            method_id = data.get("method_id")
+        else:
+            method_id = int(parts[2])
+        method = await payment_service.get_payment_method_by_id(method_id)
+        lang = get_user_language(user)
+        if not method:
+            return await callback.answer(get_text("adm_paym_not_found", lang), show_alert=True)
+        await state.update_data(method_id=method_id, original_name=method.name, original_details=method.description_ar, original_is_active=method.is_active)
+        
+        builder = InlineKeyboardBuilder()
+        builder.row(types.InlineKeyboardButton(text=get_text("adm_paym_edit_name_btn", lang), callback_data="ap_edit_name"))
+        builder.row(types.InlineKeyboardButton(text=get_text("adm_paym_edit_details_btn", lang), callback_data="ap_edit_details"))
+        # [PLAN_TSA / ج-9] زر [⚙️ نوع الطريقة] — يعرض الحالي ويعيد الاختيار
+        current_code = getattr(method, "code", None) or ""
+        builder.row(types.InlineKeyboardButton(
+            text=("⚙️ نوع الطريقة: " if lang == "ar" else "⚙️ Method type: ") +
+                  (current_code if current_code else ("يدوي" if lang == "ar" else "manual")),
+            callback_data="ap_code_edit"))
+        
+        toggle_label = get_text("adm_paym_toggle_on", lang) if not method.is_active else get_text("adm_paym_toggle_off", lang)
+        builder.row(types.InlineKeyboardButton(text=toggle_label, callback_data="ap_toggle_status"))
+        builder.row(types.InlineKeyboardButton(text=get_text("btn_back", lang), callback_data="adm_paym"))
+        
+        status_label = get_text("adm_paym_active_status", lang) if method.is_active else get_text("adm_paym_disabled_status", lang)
+        await callback.message.edit_text(
+            get_text("adm_paym_edit_title", lang, name=escape(method.name), status=status_label),
+            reply_markup=builder.as_markup(),
+            parse_mode="HTML"
+        )
+        await callback.answer()
+    except Exception as e:
+        logger.error(f"Error in admin_edit_pay_start: {e}")
+        await callback.answer("❌ خطأ داخلي.", show_alert=True)
+
+@router.callback_query(F.data == "ap_edit_name")
+async def admin_edit_pay_name_prompt(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    # [P3-V2 / AD-7 / AD-09-1] فحص الصلاحية — كان غائباً في معالجات التحرير الخمسة.
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        await state.clear()
+        return await callback.answer(get_text("err_no_permission", get_user_language(user)), show_alert=True)
+    lang = get_user_language(user)
+    await state.set_state(PaymentMethodStates.waiting_for_edit_name)
+    await callback.message.edit_text(get_text("adm_paym_edit_name_prompt", lang))
+    await callback.answer()
+
+@router.message(PaymentMethodStates.waiting_for_edit_name)
+async def admin_edit_pay_name_process(message: types.Message, state: FSMContext, user: Any):
+    lang = get_user_language(user)
+    # [P3-V2 / AD-7 / AD-09-1] إعادة فحص الصلاحية داخل خطوة FSM.
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        await state.clear()
+        return await message.answer(get_text("err_no_permission", lang))
+    # [P3-V2 / AD-7 / AD-09-4] رسالة غير نصية لا تقتل الخطوة.
+    if not message.text:
+        return await message.answer(get_text("adm_send_text_only", lang))
+    # [P3-V2 / AD-7 / AD-09-2] فقدان الحالة (data["method_id"] كان KeyError
+    # خاماً) ← رسالة مهذبة + خروج نظيف.
+    data = await state.get_data()
+    method_id = data.get("method_id")
+    if not method_id:
+        await state.clear()
+        return await message.answer(get_text("adm_paym_state_lost", lang))
+    new_name = message.text.strip()
+    if not new_name:
+        await message.answer(get_text("adm_paym_name_empty", lang))
+        return
+    # [P3-V2 / AD-7 / AD-09-2] جلب القيم الحالية لا لقطة FSM القديمة —
+    # أدمنان يفتحان التحرير معاً: كتابة snapshot أحدهما كانت تدفن تعديل
+    # الآخر (lost update). تعديل الاسم يحمل الوصف/الحالة الحالية كما هي.
+    current = await payment_service.get_payment_method_by_id(method_id)
+    if not current:
+        await state.clear()
+        return await message.answer(get_text("adm_paym_not_found", lang))
+    success, msg = await payment_service.update_payment_method(
+        method_id=method_id,
+        name=new_name,
+        description_ar=current.description_ar,
+        description_en=current.description_en,  # [G-18 FIX] يحفظ الوصف الإنجليزي بدل مسحه
+        is_active=current.is_active,
+        admin_id=user.telegram_id,
+        code=current.code,  # [ج-9] يحفظ الكود الحالي
+    )
+    if success:
+        await message.answer(get_text("adm_paym_edit_name_success", lang, name=escape(new_name)), parse_mode="HTML")
+    else:
+        await message.answer(get_text("adm_paym_edit_failed", lang, msg=msg))
+    await state.clear()
+    await _display_payment_methods_list(message, user) # العودة للقائمة الرئيسية
+
+@router.callback_query(F.data == "ap_edit_details")
+async def admin_edit_pay_details_prompt(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    # [P3-V2 / AD-7 / AD-09-1] فحص الصلاحية.
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        await state.clear()
+        return await callback.answer(get_text("err_no_permission", get_user_language(user)), show_alert=True)
+    lang = get_user_language(user)
+    await state.set_state(PaymentMethodStates.waiting_for_edit_details)
+    await callback.message.edit_text(get_text("adm_paym_edit_details_prompt", lang))
+    await callback.answer()
+
+@router.message(PaymentMethodStates.waiting_for_edit_details)
+async def admin_edit_pay_details_process(message: types.Message, state: FSMContext, user: Any):
+    lang = get_user_language(user)
+    # [P3-V2 / AD-7 / AD-09-1] إعادة فحص الصلاحية داخل خطوة FSM.
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        await state.clear()
+        return await message.answer(get_text("err_no_permission", lang))
+    # [P3-V2 / AD-7 / AD-09-4] حارس غير نصي.
+    if not message.text:
+        return await message.answer(get_text("adm_send_text_only", lang))
+    data = await state.get_data()
+    method_id = data.get("method_id")
+    if not method_id:
+        await state.clear()
+        return await message.answer(get_text("adm_paym_state_lost", lang))
+    new_details = message.text.strip()
+    # [P3-V2 / AD-7 / AD-09-2] القيم الحالية لا اللقطة (lost update).
+    current = await payment_service.get_payment_method_by_id(method_id)
+    if not current:
+        await state.clear()
+        return await message.answer(get_text("adm_paym_not_found", lang))
+    success, msg = await payment_service.update_payment_method(
+        method_id=method_id,
+        name=current.name,
+        description_ar=new_details,
+        description_en=current.description_en,  # [G-18 FIX] يحفظ الوصف الإنجليزي بدل مسحه
+        is_active=current.is_active,
+        admin_id=user.telegram_id,
+        code=current.code,  # [ج-9] يحفظ الكود الحالي
+    )
+    if success:
+        await message.answer(get_text("adm_paym_edit_details_success", lang))
+    else:
+        await message.answer(get_text("adm_paym_edit_failed", lang, msg=msg))
+    await state.clear()
+    await _display_payment_methods_list(message, user) # العودة للقائمة الرئيسية
+
+@router.callback_query(F.data == "ap_toggle_status")
+async def admin_toggle_pay_status(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    lang = get_user_language(user)
+    # [P3-V2 / AD-7 / AD-09-1] فحص الصلاحية.
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        await state.clear()
+        return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
+    data = await state.get_data()
+    # [P3-V2 / AD-7 / AD-09-2] فقدان الحالة ← رسالة لا KeyError.
+    method_id = data.get("method_id")
+    if not method_id:
+        await state.clear()
+        return await callback.answer(get_text("adm_paym_state_lost", lang), show_alert=True)
+    # [P3-V2 / AD-7 / AD-09-2] القلب على القيم الحالية لا اللقطة القديمة —
+    # الحالة الحالية تُقرأ من الصف نفسه (أدمن آخر قد قلبها بين فتحك الشاشة
+    # وضغطك: اللقطة كانت تعكسها للقديم).
+    current = await payment_service.get_payment_method_by_id(method_id)
+    if not current:
+        await state.clear()
+        return await callback.answer(get_text("adm_paym_not_found", lang), show_alert=True)
+    new_status = not current.is_active
+    success, msg = await payment_service.update_payment_method(
+        method_id=method_id,
+        name=current.name,
+        description_ar=current.description_ar,
+        description_en=current.description_en,  # [G-18 FIX] يحفظ الوصف الإنجليزي بدل مسحه
+        is_active=new_status,
+        admin_id=user.telegram_id,
+        code=current.code,  # [ج-9] يحفظ الكود الحالي
+    )
+    if success:
+        status_text = get_text("adm_paym_active_status", lang) if new_status else get_text("adm_paym_disabled_status", lang)
+        await callback.answer(get_text("adm_paym_toggle_success", lang, status=status_text), show_alert=True)
+    else:
+        await callback.answer(get_text("adm_paym_edit_failed", lang, msg=msg), show_alert=True)
+    await state.clear()
+    await _display_payment_methods_list(callback, user, edit_message=True) # العودة للقائمة الرئيسية
+
+# [ج-9] مسار «نوع الطريقة» (الخطوة الرابعة + التحرير) في handlers/payments_code.py
+# (فصل احتراماً لحد الـ500 سطر — الخط الأحمر 9) — يُوصل آخر الملف بعد كل تعريفاته.
+from handlers import payments_code  # noqa: E402,F401
+router.include_router(payments_code.router)

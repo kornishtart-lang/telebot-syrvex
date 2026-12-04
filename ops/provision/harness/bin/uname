@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+arch=x86_64
+[[ -f "$H/planted/bad_arch" ]] && arch=i686
+if [[ "${1:-}" == "-m" ]]; then echo "$arch"; exit 0; fi
+echo "Linux fakenode 6.1.0 #1 SMP (harness)"
+exit 0

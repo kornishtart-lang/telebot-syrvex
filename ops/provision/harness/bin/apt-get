@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# [Phase G harness] fake apt-get — deterministic, planted-failure driven.
+H="${HARNESS_ROOT:?}"
+echo "[fake-apt] $*" >> "$H/apt.log"
+if [[ "$1" == "install" ]]; then
+    if [[ -f "$H/planted/apt_fail" ]]; then
+        echo "[fake-apt] planted install failure" >&2
+        exit 100
+    fi
+    if [[ "$*" == *docker-ce* ]]; then
+        touch "$H/.docker-installed"
+    fi
+fi
+exit 0

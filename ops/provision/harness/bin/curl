@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+echo "[fake-curl] $*" >> "$H/curl.log"
+if [[ -f "$H/planted/no_internet" ]]; then
+    echo "[fake-curl] planted network failure" >&2
+    exit 7
+fi
+out=""
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+if [[ -n "$out" && "$out" != /dev/null ]]; then
+    printf 'FAKE-DOCKER-APT-SIGNING-KEY (harness)\n' > "$out"
+fi
+exit 0

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+echo "[fake-chown] $*" >> "$H/chown.log"
+exit 0

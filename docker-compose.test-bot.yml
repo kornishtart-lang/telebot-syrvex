@@ -1,0 +1,59 @@
+# docker-compose.test-bot.yml — Phase 10.7 staging isolation override (Step 10.7.1).
+#
+# WHY THIS FILE EXISTS (isolation-contract row "Containers"):
+#   The base docker-compose.yml hardcodes `container_name: telegram_shop_*` on
+#   every service. Docker Compose does NOT re-prefix an explicit container_name
+#   with the project name — so `--project-name test_bot` alone would still try
+#   to create containers NAMED telegram_shop_bot / telegram_shop_db2 / …, which
+#   (a) collides with the running production containers on the same host
+#   (docker refuses duplicate names) and (b) violates the Phase 10.7 isolation
+#   contract, which requires `test_bot_*` containers.
+#
+# This override re-homes every service onto the exact names the contract's
+# verification commands expect (docker ps --filter name=test_bot, name=test_bot-bot,
+# name=test_bot-db2, …), matching the default `<project>-<service>` convention.
+#
+# Everything else is already project-scoped by --project-name test_bot:
+#   volumes  → test_bot_postgres_data, test_bot_redis_data   (never prod's)
+#   network  → test_bot_shop_network                          (separate bridge)
+# Service names (bot / db2 / redis2) are unchanged, so in-network DNS and
+# monitoring/prometheus.yml targets ('bot:8080', 'node-exporter:9100') keep working.
+#
+# Usage (Phase 10.7 bring-up — bringup/OPERATOR_RUNBOOK.md):
+#   docker compose -f docker-compose.yml -f docker-compose.test-bot.yml \
+#     --project-name test_bot up -d --build
+#
+# Rollback (destroys ONLY the isolated test stack):
+#   docker compose -f docker-compose.yml -f docker-compose.test-bot.yml \
+#     --project-name test_bot down -v
+
+services:
+  bot:
+    container_name: test_bot-bot
+  db2:
+    container_name: test_bot-db2
+  redis2:
+    container_name: test_bot-redis2
+  node-exporter:
+    container_name: test_bot-node-exporter
+  prometheus:
+    container_name: test_bot-prometheus
+  grafana:
+    container_name: test_bot-grafana
+  # [Phase D / PLAN_V3 §Step D.1.4] Mirror of the postgres-exporter service
+  # under the test-bot isolation contract: in-network DNS keeps the service
+  # NAME (postgres-exporter) unchanged, so monitoring/prometheus.yml's scrape
+  # target ('postgres-exporter:9187') resolves inside the test network too.
+  postgres-exporter:
+    container_name: test_bot-pg_exporter
+  # [Phase F / PLAN_V3 §Step F.1.1] Mirror of the Phase C `backup` sidecar.
+  # MANDATORY, same reason as every other row: the base file hardcodes
+  # `container_name: telegram_shop_backup` — without this override the merged
+  # compose would try to create a container NAMED telegram_shop_backup and
+  # collide with the running production sidecar (docker refuses duplicate
+  # names), violating the Phase F isolation contract (R-F1) before the first
+  # `up -d`. Everything else (build, mounts, env scoping, limits, healthcheck)
+  # merges from the base service definition — the staging sidecar mirrors
+  # production exactly per R12; only the container name differs.
+  backup:
+    container_name: test_bot-backup

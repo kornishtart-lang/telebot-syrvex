@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+echo "[fake-apt-mark] $*" >> "$H/apt.log"
+exit 0

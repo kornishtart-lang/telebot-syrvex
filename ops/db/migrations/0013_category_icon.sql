@@ -1,0 +1,26 @@
+-- ═══════════════════════════════════════════════════════════════════════════
+-- 0013_category_icon.sql — [NAV-CAT v3.0 / المرحلة 5 — 5.3/P-25] أيقونة
+-- عرض القسم (إيموجي واحد يُدار من منتقي الأيقونة في شاشة القسم).
+-- ═══════════════════════════════════════════════════════════════════════════
+-- The category screen had no icon customization: every section rendered with
+-- the hard-coded 📁/🗂 glyphs derived from whether it has subcategories.
+-- This migration adds categories.icon (a single emoji, VARCHAR(8) — the
+-- longest emoji sequence in the picker is 4 UTF-8 bytes; 8 covers ZWJ
+-- sequences) so admins can pick a display icon from the panel emoji picker
+-- (task 5.3). NULL = the historical default glyph — existing installs stay
+-- byte-identical after the upgrade.
+--
+-- NO new ForeignKeys (plan red line 11 — data columns only). NO index: the
+-- column is display-only, never filtered on.
+--
+-- Mirrored in database/models.py (Category.icon) — the frozen snapshot
+-- ops/db/migrate_schema.py + ops/tests/test_migrations.py keep them in
+-- lockstep.
+--
+-- Idempotent (R-B3, the 0008/0009 pattern): IF NOT EXISTS — a no-op on
+-- fresh installs whose create_all already carries the column. The runner
+-- owns transactions: no BEGIN/COMMIT here (ADR-0014).
+-- ═══════════════════════════════════════════════════════════════════════════
+
+-- categories — أيقونة العرض (بيانات فقط بلا FK)
+ALTER TABLE categories ADD COLUMN IF NOT EXISTS icon VARCHAR(8) NULL;  -- إيموجي العرض (NULL = الافتراضي 📁)

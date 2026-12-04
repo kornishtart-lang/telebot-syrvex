@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# ops/provision/harness/bin/docker — [V4 Phase G / PLAN_V4 §Step G.1]
+# ============================================================================
+# FAKE DOCKER for the provisioning harness (the Phase-F fake-docker pattern):
+# real docker is unavailable in the dev session, so new_deployment.sh and
+# ROLLBACK.sh are proven against this stub.
+#
+# Stateful by design: the engine "appears" only after a successful
+# `apt-get install docker-ce …` (the apt-get stub writes
+# $HARNESS_ROOT/.docker-installed), or when docker_preinstalled is planted.
+# This models reality closely enough that the kit's "already functional?"
+# shortcut, its install path, and its post-install verification are three
+# genuinely different code paths.
+#
+# Planted flags ($HARNESS_ROOT/planted/<name>):
+#   docker_preinstalled  compose answers before any apt install (shortcut path)
+#   docker_absent        compose NEVER answers (broken install tripwire)
+#   compose_up_fail      `docker compose up …` exits 1
+#   db_unhealthy         `compose exec db2 pg_isready` exits 1
+#   backup_unhealthy     `docker inspect … telegram_shop_backup` → unhealthy
+#   first_drill_fail     [phase-1.T1.3] `compose exec -T backup
+#                       /ops/backup/restore_drill.sh` exits 1 (the delivery
+#                       condition must abort the whole provisioning)
+#
+# Everything is recorded to $HARNESS_ROOT/docker-stub.log (and compose up/down
+# service lists to compose-up.log / compose-down.log) for post-run asserts.
+# ============================================================================
+set -uo pipefail
+
+H="${HARNESS_ROOT:?HARNESS_ROOT must point at the harness sandbox}"
+mkdir -p "$H/planted" 2>/dev/null || true
+echo "[fake-docker] $*" >> "$H/docker-stub.log" 2>/dev/null || true
+
+planted() { [[ -f "$H/planted/$1" ]]; }
+engine_ready() {
+    planted docker_absent && return 1
+    [[ -f "$H/.docker-installed" ]] && return 0
+    planted docker_preinstalled && return 0
+    return 1
+}
+
+ARGS=("$@")
+# strip leading global flags the kit never uses today but may tomorrow
+i=0
+while [[ $i -lt ${#ARGS[@]} ]]; do
+    case "${ARGS[$i]}" in
+        --version|-v) echo "Docker version 27.3.1, build 5c30f58 (fake harness stub)"; exit 0 ;;
+        info) engine_ready || { echo "[fake-docker] engine not ready" >&2; exit 1; }; echo "Server Version: 27.3.1 (fake)"; exit 0 ;;
+        inspect) engine_ready || exit 1
+            if planted backup_unhealthy; then echo "unhealthy"; else echo "healthy"; fi
+            exit 0 ;;
+        compose) break ;;
+        *) echo "[fake-docker] unsupported global subcommand: $*" >&2; exit 1 ;;
+    esac
+    i=$((i + 1))
+done
+shift $((i + 1))   # drop everything up to and including 'compose'
+
+# optional -f/-p pairs (the kit uses a bare compose, ROLLBACK too — defensive)
+while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+        -f|-p) shift 2 ;;
+        *) break ;;
+    esac
+done
+SUB="${1:-}"
+[[ "$#" -gt 0 ]] && shift
+
+case "$SUB" in
+    version)
+        if engine_ready; then
+            echo "Docker Compose version v2.29.7 (fake harness stub)"
+            exit 0
+        fi
+        echo "[fake-docker] docker compose is not available (engine not installed)" >&2
+        exit 1
+        ;;
+    up)
+        engine_ready || exit 1
+        services=""
+        for a in "$@"; do
+            case "$a" in -*) ;; *) services="${services}${a} " ;; esac
+        done
+        echo "up ${services% }" >> "$H/compose-up.log"
+        # [phase-1.T1.2] when the kit brings the bot up (real token in .env)
+        # the running-services list must report it — ps becomes dynamic.
+        case " $services" in
+            *" bot "*) echo bot >> "$H/.bot-up" 2>/dev/null || true ;;
+        esac
+        if planted compose_up_fail; then
+            echo "[fake-docker] planted compose up failure" >&2
+            exit 1
+        fi
+        echo "Container $(echo ${services:-infra}) Started (fake)"
+        exit 0
+        ;;
+    down)
+        engine_ready || exit 1
+        if [[ "$*" == *"-v"* ]]; then
+            echo "down -v" >> "$H/compose-down.log"
+        else
+            echo "down" >> "$H/compose-down.log"
+        fi
+        exit 0
+        ;;
+    restart)
+        engine_ready || exit 1
+        echo "restart $*" >> "$H/compose-up.log"
+        exit 0
+        ;;
+    exec)
+        engine_ready || exit 1
+        # drop exec flags (-T etc.) then inspect the target
+        local_args=() skip=0
+        for a in "$@"; do
+            if [[ "$skip" == 1 ]]; then skip=0; continue; fi
+            case "$a" in
+                -e|-u|-w) skip=1 ;;
+                -*) ;;
+                *) local_args+=("$a") ;;
+            esac
+        done
+        svc="${local_args[0]:-}"
+        if [[ "$svc" == "backup" && "${local_args[1]:-}" == "id" ]]; then
+            echo "uid=1000(backup) gid=1000(backup) groups=1000(backup)"
+            exit 0
+        fi
+        # [phase-1.T1.3] the first restore drill — the kit's delivery
+        # condition (same exec pattern as bringup/verify_bringup.sh check 15).
+        if [[ "$svc" == "backup" && "${local_args[1]:-}" == "/ops/backup/restore_drill.sh" ]]; then
+            echo "[fake-docker] first drill invoked" >> "$H/docker-stub.log" 2>/dev/null || true
+            touch "$H/.first-drill-ran" 2>/dev/null || true
+            if planted first_drill_fail; then
+                echo "[fake-docker] planted first-drill failure" >&2
+                exit 1
+            fi
+            echo "[drill] signature verified BEFORE decrypt (harness stub)"
+            echo "[drill] restore into scratch db ok (harness stub)"
+            exit 0
+        fi
+        if [[ "$svc" == "db2" ]]; then
+            if [[ "${local_args[1]:-}" == "pg_isready" ]]; then
+                if planted db_unhealthy; then
+                    echo "[fake-docker] pg_isready: planted failure" >&2
+                    exit 1
+                fi
+                echo "accepting connections (fake)"
+                exit 0
+            fi
+            # psql (monitor-role DDL) — log and succeed
+            echo "psql-ok: ${local_args[*]:0:6}" >> "$H/compose-exec.log"
+            exit 0
+        fi
+        echo "[fake-docker] exec target not simulated: $*" >&2
+        exit 1
+        ;;
+    run)
+        engine_ready || exit 1
+        run_args=() skip=0
+        for a in "$@"; do
+            if [[ "$skip" == 1 ]]; then skip=0; continue; fi
+            case "$a" in
+                -e|--rm|-T) ;;
+                *) run_args+=("$a") ;;
+            esac
+        done
+        svc="${run_args[0]:-}"
+        if [[ "$svc" == "bot" ]]; then
+            echo "[fake-docker] one-shot bot image run simulated"
+            exit 0
+        fi
+        echo "[fake-docker] run target not simulated: $*" >&2
+        exit 1
+        ;;
+    ps)
+        engine_ready || exit 1
+        # [phase-1.T1.2] 8 services when the bot was brought up, else 7.
+        printf '%s\n' db2 redis2 backup node-exporter prometheus grafana postgres-exporter
+        [[ -f "$H/.bot-up" ]] && printf '%s\n' bot
+        exit 0
+        ;;
+    *)
+        echo "[fake-docker] unsupported compose subcommand: $SUB" >&2
+        exit 1
+        ;;
+esac

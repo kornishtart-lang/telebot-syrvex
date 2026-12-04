@@ -1,0 +1,2 @@
+# ruff.toml — canonical lint gate for v2.1
+extend-exclude = [".venv", "venv", "htmlcov", ".ruff_cache", ".git"]

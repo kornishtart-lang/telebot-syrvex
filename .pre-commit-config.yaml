@@ -1,0 +1,48 @@
+# .pre-commit-config.yaml — VULN-6.2: أمن السلسلة قبل الالتزام + الخطافات المحلية الأصلية
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.18.2
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.7.9
+    hooks:
+      - id: bandit
+        args: ["-r", ".", "-x", "tests/", "-lll"]
+
+  - repo: https://github.com/returntocorp/semgrep
+    rev: v1.52.0
+    hooks:
+      - id: semgrep
+        args: ["--config", "auto", "--error"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.0
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+
+  # ── الخطافات المحلية الأصلية (محفوظة حرفياً — VULN-6.2) ──
+  - repo: local
+    hooks:
+      - id: check-file-size
+        name: check-file-size (قاعدة الـ500 سطر)
+        entry: python3 scripts/check_file_size.py
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: py-compile
+        name: py-compile (ترجمة بايت قبل الالتزام)
+        entry: python3 -m py_compile
+        language: system
+        types: [python]
+
+      - id: prevent-main-commit
+        name: prevent-main-commit (حماية الفرع الرئيسي)
+        entry: bash -c 'branch=$(git rev-parse --abbrev-ref HEAD); if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then echo "ممنوع الالتزام مباشرة على $branch — استخدم فرعاً جانبياً"; exit 1; fi'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]

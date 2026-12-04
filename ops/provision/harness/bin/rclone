@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# ops/provision/harness/bin/rclone — [PHASE_2 / P2.1+P2.4 harness stub]
+# ============================================================================
+# FAKE RCLONE for the provisioning harness: the kit's [escrow] step invokes
+# ops/cloud/key_escrow.sh, which shells out to rclone for the central vault
+# upload. Real rclone is unnecessary — this stub logs every invocation to
+# $HARNESS_ROOT/rclone-stub.log so post_asserts can prove the vault copy
+# landed at central:<bucket>/<deployment-id>/vault/, and one planted flag
+# models a central outage.
+#
+# Planted flags ($HARNESS_ROOT/planted/<name>):
+#   central_upload_fail   every copyto exits 1 (the vault upload fails — the
+#                         kit must abort at [escrow], fail-closed)
+# ============================================================================
+set -uo pipefail
+
+H="${HARNESS_ROOT:?HARNESS_ROOT must point at the harness sandbox}"
+mkdir -p "$H/planted" 2>/dev/null || true
+echo "[fake-rclone] $*" >> "$H/rclone-stub.log" 2>/dev/null || true
+
+case "$1" in
+    copyto)
+        if [[ -f "$H/planted/central_upload_fail" ]]; then
+            echo "[fake-rclone] planted central upload failure" >&2
+            exit 1
+        fi
+        exit 0
+        ;;
+    *)
+        exit 0
+        ;;
+esac

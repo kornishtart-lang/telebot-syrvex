@@ -1,0 +1,4 @@
+# requirements-dev.txt — pinned QA toolchain (must match .pre-commit-config.yaml revs)
+ruff==0.5.0
+vulture==2.11
+pre-commit==3.7.1

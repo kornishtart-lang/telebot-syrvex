@@ -1,0 +1,74 @@
+[Unit]
+Description=Telegram Shop Bot Service (Docker Compose)
+Documentation=file:///opt/bot/DEPLOYMENT_GUIDE.md
+Requires=docker.service
+After=docker.service network-online.target postgresql.service redis.service
+
+[Service]
+# [FIX #19] Type=forking مع docker compose up -d — يعمل بشكل صحيح مع Restart=on-failure
+# Type=oneshot + Restart=always كانا يتعارضان حسب توثيق systemd الرسمي
+Type=forking
+RemainAfterExit=yes
+
+# VULN-6.4: Run as dedicated non-root user — never as root
+User=botuser
+Group=botuser
+
+# VULN-6.4: Replace placeholder path with real deployment dir
+WorkingDirectory=/opt/bot
+EnvironmentFile=-/etc/bot/bot.env
+Environment=PYTHONUNBUFFERED=1
+
+ExecStart=/usr/bin/docker compose up -d
+ExecStop=/usr/bin/docker compose down
+Restart=on-failure
+RestartSec=10
+
+# VULN-6.4: Anti-flapping guards
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+# ── VULN-6.4: systemd hardening directives ─────────────────────────────────
+# Drop ALL privileges — service cannot escalate
+NoNewPrivileges=true
+
+# Restrict filesystem writes — only /opt/bot and docker socket are writable
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/bot /var/log/bot /var/run
+PrivateTmp=true
+PrivateDevices=true
+
+# Restrict kernel tunables, modules, cgroups
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+
+# Drop ALL Linux capabilities — service needs none
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Restrict namespace creation, realtime scheduling, SUID/SGID
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+# Lock down personality, syscalls, memory
+LockPersonality=true
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=256
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

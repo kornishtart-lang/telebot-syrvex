@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+H="${HARNESS_ROOT:?}"
+avail=15000
+[[ -f "$H/planted/low_disk" ]] && avail=5000
+printf 'Filesystem     1048576-blocks      Used Available Capacity Mounted on\n'
+printf '/dev/fakehat           20000      5000     %d        25%% /\n' "$avail"
+exit 0
