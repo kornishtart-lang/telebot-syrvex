@@ -347,8 +347,8 @@ GOOD_PHASE="$(guard_restore "$GOOD" "$CODE")"
 if [[ "$GOOD_PHASE" != "done" ]]; then
     RESTORE_FAILURE_STATE="$(sidecar_sh 'cat /backup_cmds/restore_state.json' 2>/dev/null || echo unavailable)"
     echo "    restore_state=${RESTORE_FAILURE_STATE:0:500}"
-    echo "    recent backup sidecar diagnostics (last 80 lines):"
-    sidecar_sh 'tail -n 80 /var/log/bot_backup.log' 2>/dev/null | tail -n 80 || true
+    echo "    recent backup sidecar diagnostics (last 120 container log lines):"
+    "${DC[@]}" logs --no-color --tail=120 backup 2>&1 || true
     die "guarded restore happy path ended in phase '${GOOD_PHASE}' (expected done)"
 fi
 sidecar_sh 'cat /backup_cmds/restore_state.json' > "$WORK/restore_state.json" 2>/dev/null || true
