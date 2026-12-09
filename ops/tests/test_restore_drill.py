@@ -88,6 +88,8 @@ class TestDrillStaticGates:
         guarded = _read("ops/backup/restore_guarded.sh")
         poller = _read("ops/backup/backup_trigger_poll.sh")
 
+        assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in restore
+        assert restore.index('export PGPASSWORD="${POSTGRES_PASSWORD:-}"') < restore.index("\ndetect_restore_mode\n")
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in restore
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in guarded
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in poller

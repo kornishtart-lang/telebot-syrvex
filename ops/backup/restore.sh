@@ -77,6 +77,7 @@ DB_NAME="${_CLI_POSTGRES_DB:-${POSTGRES_DB:-telegram_shop}}"
 DB_USER="${_CLI_POSTGRES_USER:-${POSTGRES_USER:-postgres}}"
 DB_CONTAINER="${_CLI_POSTGRES_CONTAINER:-${POSTGRES_CONTAINER:-telegram_shop_db2}}"
 GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"
+export PGPASSWORD="${POSTGRES_PASSWORD:-}"
 
 # ── [FIX 20261118-R1] وضع الاستعادة: docker-exec أم direct عبر الشبكة ──────
 # المشكلة: هذا السكربت كان يستخدم `docker exec` حصراً للوصول إلى psql. هذا
