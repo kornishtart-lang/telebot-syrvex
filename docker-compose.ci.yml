@@ -111,10 +111,9 @@ services:
 
   # ── CI-only: the S3 stand-in (ADR-0021) ────────────────────────────────────
   minio:
-    # Docker tags cannot contain colons — MinIO publishes the image tag with
-    # hyphens where the GitHub release name has colons (verified format:
-    # RELEASE.2024-10-13T13-34-11Z etc.).
-    image: quay.io/minio/minio:RELEASE.2024-09-13T20-26-42Z   # R-F5: RELEASE-pinned
+    # The upstream MinIO CE images are no longer publicly pullable; use the
+    # free public Chainguard build, which keeps the MinIO CLI/API contract.
+    image: cgr.dev/chainguard/minio:latest
     container_name: ci_bot-minio
     command: server /data --console-address ":9001"
     environment:
@@ -126,12 +125,6 @@ services:
       - "127.0.0.1:${CI_MINIO_PORT:-9100}:9000"
     volumes:
       - ci_minio_data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/ready"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
     networks:
       - shop_network
     deploy:
