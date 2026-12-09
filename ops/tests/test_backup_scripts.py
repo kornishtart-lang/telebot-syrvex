@@ -220,6 +220,19 @@ class TestBackupV5TiersAndModes:
             "V5: --mode exec (legacy docker exec) path missing"
         )
 
+    def test_encrypted_artifact_permissions_match_staging_contract(self):
+        """The bot's backup downloader reads encrypted files as GID 2999;
+        the staging gate must enforce the same 640 group-read contract."""
+        content = BACKUP_SCRIPT.read_text(encoding="utf-8")
+        staging = (BACKUP_SCRIPT.parents[2] / "ops" / "ci" /
+                   "staging_run.sh").read_text(encoding="utf-8")
+        assert 'chgrp 2999 "$ENCRYPTED_FILE"' in content
+        assert 'chmod 640 "$ENCRYPTED_FILE"' in content
+        assert 'chgrp 2999 "$SIGNATURE_FILE"' in content
+        assert 'chmod 640 "$SIGNATURE_FILE"' in content
+        assert r'stat -c %a \"/backups/$ARTIFACT\")\" = 640' in staging
+        assert r'stat -c %a \"/backups/$ARTIFACT.sig\")\" = 640' in staging
+
     def test_v5_homedir_on_every_gpg_invocation(self):
         """R11/C.2: every gpg call in backup.sh must carry --homedir."""
         import re

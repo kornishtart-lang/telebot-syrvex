@@ -541,9 +541,11 @@ class TestGateD2RealPoolCheckout:
 
             from sqlalchemy.ext.asyncio import create_async_engine
             from sqlalchemy import text
+            from sqlalchemy.exc import OperationalError
 
             engine = create_async_engine(
                 f"postgresql+asyncpg://bot:bot@127.0.0.1:{self.PORT}/shop",
+                connect_args={"ssl": False},
                 pool_size=5, max_overflow=10, pool_timeout=5)
 
             class FakeManager:
@@ -552,9 +554,16 @@ class TestGateD2RealPoolCheckout:
             FakeManager.engine = engine
             pool_metrics.set_pool_metrics_dependencies(FakeManager())
             try:
-                async with engine.connect() as conn:
-                    await conn.execute(text("SELECT 1"))
-                    rendered = pool_metrics.render_prometheus_metrics()
+                for attempt in range(30):
+                    try:
+                        async with engine.connect() as conn:
+                            await conn.execute(text("SELECT 1"))
+                            rendered = pool_metrics.render_prometheus_metrics()
+                        break
+                    except (ConnectionError, OSError, OperationalError):
+                        if attempt == 29:
+                            raise
+                        await asyncio.sleep(0.25)
                 checked_out = next(
                     float(line.split()[1]) for line in rendered.splitlines()
                     if line.startswith("db_pool_checked_out ")

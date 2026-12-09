@@ -235,10 +235,13 @@ async def seed(force: bool = False) -> None:
             is_clawed_back=(i == 4),
         ))
 
-    # ── settings (4) incl. the encrypted PII probe ─────────────────────
+    # ── settings required by the restore drill + encrypted PII probe ─────
     ciphertext = encrypt_value(PII_PROBE_PHONE)  # bot code path, ENCRYPTION_KEYS
     session.add_all([
+        Setting(key="dollar_rate", value="12500"),
+        Setting(key="emergency_stop", value="false"),
         Setting(key="store_mode", value="FULL"),
+        Setting(key="min_deposit", value="100"),
         Setting(key="maintenance_message", value="نحتاج دقيقة للصيانة"),
         Setting(key="support_username", value="support_bot"),
         Setting(key=PII_PROBE_KEY, value=ciphertext),

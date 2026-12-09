@@ -289,7 +289,7 @@ class TestDrillDryRunGuards:
     ),
 )
 class TestDrillFunctionalDocker:
-    """Full flow on a throwaway postgres: seed → real backup (direct mode) →
+    """Full flow on a throwaway postgres: seed → real backup (PG15 exec mode) →
     real drill → scratch created+dropped → row counts within tolerance →
     drill_state.json ok."""
 
@@ -379,6 +379,7 @@ class TestDrillFunctionalDocker:
                 "POSTGRES_PASSWORD": password,
                 "POSTGRES_HOST": "127.0.0.1",
                 "POSTGRES_PORT": str(port),
+                "POSTGRES_CONTAINER": container,
                 "POSTGRES_DB": "livedb",
                 "POSTGRES_USER": "postgres",
                 "BACKUP_DIR": str(backups_dir),
@@ -390,7 +391,7 @@ class TestDrillFunctionalDocker:
             })
             result = subprocess.run(
                 ["bash", str(REPO_ROOT / "ops" / "backup" / "backup.sh"),
-                 "--tier", "daily"],
+                 "--tier", "daily", "--mode", "exec"],
                 env=backup_env, capture_output=True, text=True, timeout=120,
                 cwd=str(REPO_ROOT))
             assert result.returncode == 0, result.stderr
