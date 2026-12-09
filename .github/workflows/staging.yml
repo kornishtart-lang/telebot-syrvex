@@ -96,8 +96,14 @@ jobs:
     steps:
       - name: البوابة — توكن الاختبار مضبوط؟
         id: gate
-        if: ${{ secrets.TELEGRAM_TEST_TOKEN != '' }}
-        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_TEST_TOKEN }}
+        run: |
+          if [[ -n "$TOKEN" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # ── دخان البوت الحي (توكن الاختبار فقط — بلا artifacts أبداً R-F1) ──
   live-bot-smoke:
