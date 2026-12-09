@@ -41,6 +41,7 @@ RUN apk add --no-cache postgresql15-client gnupg curl bash supercronic tini redi
   && addgroup backup backupcmd \
   && mkdir -p /backups /backup_cmds /gnupg /ops/cloud /ops/backup /etc/cron.d \
   && chown -R backup:backup /backups \
+  && chown backup:backup /gnupg \
   && chown backup:backupcmd /backup_cmds \
   && chmod 2770 /backup_cmds \
   && chmod 700 /gnupg

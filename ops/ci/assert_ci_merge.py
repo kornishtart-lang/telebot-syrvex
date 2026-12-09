@@ -166,7 +166,10 @@ def check(expect: str, active: dict, raw_config: str) -> list[str]:
             fail("R4", f"expected services missing from the active merge: {sorted(missing)}")
         minio = active.get("minio") or {}
         image = str(minio.get("image") or "")
-        if not re.match(r"^minio/minio:RELEASE\.\d{4}-\d{2}-\d{2}T[\d-]+Z$", image):
+        if not re.match(
+            r"^(?:minio/minio|coollabsio/minio):RELEASE\.\d{4}-\d{2}-\d{2}T[\d-]+Z$",
+            image,
+        ):
             fail("R5", f"minio image not RELEASE-pinned: {image!r}")
         hc = str(minio.get("healthcheck", {}).get("test", "")) if isinstance(
             minio.get("healthcheck"), dict) else ""

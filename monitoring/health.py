@@ -582,7 +582,7 @@ async def start_health_server(host: str = "127.0.0.1", port: int = 8080) -> None
         # قرار المشغل: الإطلاق poller-only). المسارات خارج _auth_middleware
         # عمداً — أمنها استراتيجية توقيع المزود على البايتات الخام لا
         # HEALTH_API_KEY. بلا رابط مضبوط لمزود يبقى مساره غير مسجل ويرد
-        # aiohttp ‏404 لأي نداء خارجي (سلوك صامت مقصود).
+        # aiohttp 404 لأي نداء خارجي (سلوك صامت مقصود).
         try:
             enabled_pids = await _enabled_webhook_provider_ids()
         except Exception as exc:

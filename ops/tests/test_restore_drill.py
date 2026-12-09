@@ -390,7 +390,7 @@ class TestDrillFunctionalDocker:
             backups_dir.mkdir()
             backup_env = os.environ.copy()
             backup_env.update({
-                "PATH": os.environ.dirname(shutil.which("pg_dump")) + ":"
+                "PATH": os.path.dirname(shutil.which("pg_dump")) + ":"
                         + backup_env.get("PATH", ""),
                 "PGPASSWORD": password,
                 "POSTGRES_HOST": "127.0.0.1",
