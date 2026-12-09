@@ -114,7 +114,7 @@ services:
     # Docker tags cannot contain colons — MinIO publishes the image tag with
     # hyphens where the GitHub release name has colons (verified format:
     # RELEASE.2024-10-13T13-34-11Z etc.).
-    image: minio/minio:RELEASE.2024-09-13T20-26-42Z   # R-F5: RELEASE-pinned
+    image: quay.io/minio/minio:RELEASE.2024-09-13T20-26-42Z   # R-F5: RELEASE-pinned
     container_name: ci_bot-minio
     command: server /data --console-address ":9001"
     environment:

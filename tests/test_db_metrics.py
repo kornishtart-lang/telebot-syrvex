@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import socket
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -527,11 +528,22 @@ class TestGateD2RealPoolCheckout:
             else:
                 pytest.fail("postgres container never became ready")
 
+            # Docker can report the container ready before the published host
+            # port is accepting connections; wait for the runner-side socket too.
+            for _ in range(30):
+                try:
+                    with socket.create_connection(("127.0.0.1", self.PORT), timeout=1):
+                        break
+                except OSError:
+                    await asyncio.sleep(1)
+            else:
+                pytest.fail("PostgreSQL host port never became ready")
+
             from sqlalchemy.ext.asyncio import create_async_engine
             from sqlalchemy import text
 
             engine = create_async_engine(
-                f"postgresql+asyncpg://bot:bot@localhost:{self.PORT}/shop",
+                f"postgresql+asyncpg://bot:bot@127.0.0.1:{self.PORT}/shop",
                 pool_size=5, max_overflow=10, pool_timeout=5)
 
             class FakeManager:

@@ -877,6 +877,16 @@ class TestMigrationsFunctionalDocker:
             else:
                 pytest.fail("postgres container never became ready")
 
+            # Container readiness can precede the published host-port proxy.
+            for _ in range(30):
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        break
+                except OSError:
+                    time.sleep(1)
+            else:
+                pytest.fail("PostgreSQL host port never became ready")
+
             # 1) boot path: create_all (same call init_db makes; conftest mocks
             #    the host settings module so we drive the engine directly)
             from sqlalchemy.ext.asyncio import create_async_engine
