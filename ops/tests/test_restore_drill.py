@@ -90,6 +90,7 @@ class TestDrillStaticGates:
 
         assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in restore
         assert restore.index('export PGPASSWORD="${POSTGRES_PASSWORD:-}"') < restore.index("\ndetect_restore_mode\n")
+        assert "docker exec -i ... psql" not in restore
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in restore
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in guarded
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in poller

@@ -267,7 +267,6 @@ _psql_run \
     -c "CREATE SCHEMA public;"
 
 # ── VULN-6.7: Decrypt (if encrypted) → gunzip → psql ────────────────────────
- docker exec -i ... psql| docker exec -i ... psql
 # Plaintext never touches disk. Each stage runs in its own process; if any
 # fails, the pipe breaks and `set -euo pipefail` propagates the exit code.
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] 📥 استعادة البيانات..."
