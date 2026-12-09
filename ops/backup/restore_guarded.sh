@@ -64,6 +64,7 @@ if [[ -f "$ENV_FILE" ]]; then
     done < "$ENV_FILE"
 fi
 
+export PGPASSWORD="${POSTGRES_PASSWORD:-}"
 GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"
 
 # ── [PHASE_7 / FLEET_MODE] CLI seam — عقد backends.py الموثق ────────────────
