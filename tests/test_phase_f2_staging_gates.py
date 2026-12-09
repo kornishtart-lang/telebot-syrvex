@@ -319,6 +319,13 @@ class TestAssertChainContract:
 # ══════════════════════════════════════════════════════════════════════════════
 
 class TestSubsystemSeams:
+    def test_restore_cmd_code_parser_accepts_quoted_json_digits(self):
+        content = _read("ops/backup/backup_trigger_poll.sh")
+        code_line = next(line for line in content.splitlines()
+                         if line.lstrip().startswith("code="))
+        assert "grep -o '[0-9]\\{8\\}'" in code_line
+        assert "grep -o '[0-9]\\{8\\}$'" not in code_line
+
     def test_backup_sh_fails_closed_without_recipient_when_cloud_enabled(self):
         """[Phase F / R11] unset recipient + cloud enabled → state failed + rc 1
         (the CI failure-injection B gate)."""

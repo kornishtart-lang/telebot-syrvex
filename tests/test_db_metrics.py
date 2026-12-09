@@ -542,6 +542,7 @@ class TestGateD2RealPoolCheckout:
             from sqlalchemy.ext.asyncio import create_async_engine
             from sqlalchemy import text
             from sqlalchemy.exc import OperationalError
+            from asyncpg.exceptions import PostgresConnectionError
 
             engine = create_async_engine(
                 f"postgresql+asyncpg://bot:bot@127.0.0.1:{self.PORT}/shop",
@@ -560,7 +561,8 @@ class TestGateD2RealPoolCheckout:
                             await conn.execute(text("SELECT 1"))
                             rendered = pool_metrics.render_prometheus_metrics()
                         break
-                    except (ConnectionError, OSError, OperationalError):
+                    except (ConnectionError, OSError, OperationalError,
+                            PostgresConnectionError):
                         if attempt == 29:
                             raise
                         await asyncio.sleep(0.25)

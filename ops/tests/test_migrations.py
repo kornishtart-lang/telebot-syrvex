@@ -892,6 +892,7 @@ class TestMigrationsFunctionalDocker:
             #    the host settings module so we drive the engine directly)
             from sqlalchemy.ext.asyncio import create_async_engine
             from sqlalchemy.exc import OperationalError
+            from asyncpg.exceptions import PostgresConnectionError
             from database.models import Base
 
             async def _init():
@@ -905,7 +906,8 @@ class TestMigrationsFunctionalDocker:
                             async with engine.begin() as conn:
                                 await conn.run_sync(Base.metadata.create_all)
                             break
-                        except (ConnectionError, OSError, OperationalError):
+                        except (ConnectionError, OSError, OperationalError,
+                                PostgresConnectionError):
                             if attempt == 29:
                                 raise
                             await asyncio.sleep(0.25)
