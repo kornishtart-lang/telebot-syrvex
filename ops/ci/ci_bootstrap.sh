@@ -107,7 +107,7 @@ Name-Real: CI Staging Backup
 Name-Email: ci-staging@invalid
 Expire-Date: 0
 %commit'
-"${DC[@]}" exec -T backup sh -c "printf '%s\n' '$KEYPARAMS' > /tmp/kparams && gpg --homedir /gnupg --batch --gen-key /tmp/kparams && rm -f /tmp/kparams" >/dev/null 2>&1
+"${DC[@]}" exec -T backup sh -c "printf '%s\n' '$KEYPARAMS' > /tmp/kparams && gpg --homedir /gnupg --batch --gen-key /tmp/kparams && rm -f /tmp/kparams"
 KEYID="$("${DC[@]}" exec -T backup gpg --homedir /gnupg --list-keys --with-colons 2>/dev/null \
     | awk -F: '/^pub/ {print $5; exit}')"
 [[ -n "$KEYID" ]] || { echo "❌ [ci-bootstrap] GPG keypair generation failed" >&2; exit 1; }
