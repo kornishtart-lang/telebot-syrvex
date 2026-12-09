@@ -236,7 +236,7 @@ FAILURE_REASON=""
 # The 14 live ORM tables (migrate_schema.EXPECTED_TABLES — Phase B frozen set).
 DRILL_TABLES="users categories products coupons orders financial_logs audit_logs cart_items settings pending_deposits payment_methods inventory_items referrals referral_commissions"
 # Core settings keys that must survive any restore (config/settings.py DEFAULT_SETTINGS subset).
-DRILL_SETTINGS_KEYS="dollar_rate emergency_stop store_mode min_deposit"
+DRILL_SETTINGS_KEYS="dollar_rate,emergency_stop,store_mode,min_deposit"
 
 # ── telegram notify (path-style call — token in URL, no Authorization header) ─
 send_drill_notice() {

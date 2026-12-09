@@ -881,15 +881,27 @@ class TestMigrationsFunctionalDocker:
             # 1) boot path: create_all (same call init_db makes; conftest mocks
             #    the host settings module so we drive the engine directly)
             from sqlalchemy.ext.asyncio import create_async_engine
+            from sqlalchemy import text
             from database.models import Base
 
             async def _init():
                 engine = create_async_engine(
                     f"postgresql+asyncpg://postgres:{password}"
                     f"@127.0.0.1:{port}/{db_name}")
-                async with engine.begin() as conn:
-                    await conn.run_sync(Base.metadata.create_all)
-                await engine.dispose()
+                try:
+                    for attempt in range(60):
+                        try:
+                            async with engine.connect() as conn:
+                                await conn.execute(text("SELECT 1"))
+                            break
+                        except Exception:
+                            if attempt == 59:
+                                raise
+                            await asyncio.sleep(1)
+                    async with engine.begin() as conn:
+                        await conn.run_sync(Base.metadata.create_all)
+                finally:
+                    await engine.dispose()
 
             asyncio.run(_init())
 

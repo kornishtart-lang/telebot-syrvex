@@ -385,13 +385,13 @@ class TestDrillFunctionalDocker:
             keyid = next(line.split(":")[4] for line in keyinfo.splitlines()
                          if line.startswith("sec"))
 
-            # real backup (direct mode) into the sandbox backups dir
+            # Use the PostgreSQL 15 client in the database container. A newer
+            # host pg_dump can emit SET transaction_timeout, unsupported by PG15.
             backups_dir = tmp_path / "backups"
             backups_dir.mkdir()
             backup_env = os.environ.copy()
             backup_env.update({
-                "PATH": os.path.dirname(shutil.which("pg_dump")) + ":"
-                        + backup_env.get("PATH", ""),
+                "POSTGRES_CONTAINER": container,
                 "PGPASSWORD": password,
                 "POSTGRES_PASSWORD": password,
                 "POSTGRES_HOST": "127.0.0.1",
@@ -407,7 +407,7 @@ class TestDrillFunctionalDocker:
             })
             result = subprocess.run(
                 ["bash", str(REPO_ROOT / "ops" / "backup" / "backup.sh"),
-                 "--tier", "daily"],
+                 "--tier", "daily", "--mode", "exec"],
                 env=backup_env, capture_output=True, text=True, timeout=120,
                 cwd=str(REPO_ROOT))
             assert result.returncode == 0, result.stderr
