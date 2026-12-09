@@ -117,8 +117,14 @@ class TestStagingWorkflowShape:
         )
         # GitHub forbids `secrets` in a job-level if: — the canonical pattern
         # is the smoke-gate job (step-level env) + an output-gated smoke job.
-        gate = "\n".join(str(s) for s in jobs["smoke-gate"]["steps"])
-        assert "secrets.TELEGRAM_TEST_TOKEN != ''" in gate
+        gate_steps = jobs["smoke-gate"]["steps"]
+        assert any(
+            step.get("env", {}).get("TOKEN") == "${{ secrets.TELEGRAM_TEST_TOKEN }}"
+            for step in gate_steps
+        )
+        gate_run = "\n".join(step.get("run", "") for step in gate_steps)
+        assert 'if [[ -n "$TOKEN" ]]' in gate_run
+        assert "secrets.TELEGRAM_TEST_TOKEN != ''" not in gate_run
         assert jobs["live-bot-smoke"]["needs"] == "smoke-gate"
         assert jobs["live-bot-smoke"]["if"] == "needs.smoke-gate.outputs.enabled == 'true'"
 
