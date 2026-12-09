@@ -63,6 +63,8 @@ if [[ -f "$ENV_FILE" ]]; then
     done < "$ENV_FILE"
 fi
 
+GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"
+
 TRIGGER_DIR="${TRIGGER_DIR:-/backup_cmds}"
 # [phase-0.T0.4] the whole ./ops tree is mounted at /ops (unified mount):
 # backup.sh, restore_guarded.sh, and restore.sh all live under /ops/backup/.
@@ -120,7 +122,7 @@ handle_verify_cmd() {
     elif [[ ! -f "$sig_path" ]]; then
         vreason="signature file missing (.sig) — unsigned artifact"
     else
-        if gpg --verify "$sig_path" "$artifact_path" >/dev/null 2>&1; then
+        if gpg --homedir "$GPG_HOMEDIR" --verify "$sig_path" "$artifact_path" >/dev/null 2>&1; then
             vok="true"
             vreason="signature verified"
         else

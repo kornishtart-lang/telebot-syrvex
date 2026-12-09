@@ -82,6 +82,20 @@ class TestDrillStaticGates:
             "R-C2: signature verification must precede decryption"
         )
 
+    def test_restore_paths_use_configured_gpg_homedir(self):
+        """Signing, preflight, restore, and rollback must share the backup keyring."""
+        restore = _read("ops/backup/restore.sh")
+        guarded = _read("ops/backup/restore_guarded.sh")
+        poller = _read("ops/backup/backup_trigger_poll.sh")
+
+        assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in restore
+        assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in guarded
+        assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in poller
+        assert 'gpg --homedir "$GPG_HOMEDIR" --verify "$SIGNATURE_FILE" "$BACKUP_FILE"' in restore
+        assert 'gpg --batch --homedir "$GPG_HOMEDIR" --decrypt "$BACKUP_FILE"' in restore
+        assert guarded.count('gpg --homedir "$GPG_HOMEDIR" --verify') == 2
+        assert 'gpg --homedir "$GPG_HOMEDIR" --verify "$sig_path" "$artifact_path"' in poller
+
     def test_no_escape_hatch_flags_in_automated_drill(self):
         """restore.sh keeps its human --allow-* flags; the AUTOMATED drill
         must not be weakenable, so it parses neither of them."""

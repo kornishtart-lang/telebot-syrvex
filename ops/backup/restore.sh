@@ -76,6 +76,7 @@ fi
 DB_NAME="${_CLI_POSTGRES_DB:-${POSTGRES_DB:-telegram_shop}}"
 DB_USER="${_CLI_POSTGRES_USER:-${POSTGRES_USER:-postgres}}"
 DB_CONTAINER="${_CLI_POSTGRES_CONTAINER:-${POSTGRES_CONTAINER:-telegram_shop_db2}}"
+GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"
 
 # ── [FIX 20261118-R1] وضع الاستعادة: docker-exec أم direct عبر الشبكة ──────
 # المشكلة: هذا السكربت كان يستخدم `docker exec` حصراً للوصول إلى psql. هذا
@@ -186,7 +187,7 @@ if [[ "$BACKUP_FILE" == *.gpg ]]; then
     # VULN-6.7: Verify signature BEFORE decrypting — prevents tampering
     if [[ -f "$SIGNATURE_FILE" ]]; then
         echo "✍️  VULN-6.7: Verifying GPG signature..."
-        if ! gpg --verify "$SIGNATURE_FILE" "$BACKUP_FILE"; then
+        if ! gpg --homedir "$GPG_HOMEDIR" --verify "$SIGNATURE_FILE" "$BACKUP_FILE"; then
             echo "❌ VULN-6.7: Signature verification FAILED — refusing to restore."
             echo "   The backup may have been tampered with or the signing key is not trusted."
             echo "   If you are certain this is safe, manually decrypt and run with --allow-plaintext."
@@ -214,7 +215,7 @@ if [[ "$BACKUP_FILE" == *.gpg ]]; then
     fi
 
     # VULN-6.7: Set up decryption pipe (no plaintext on disk)
-    DECRYPT_CMD=(gpg --batch --decrypt "$BACKUP_FILE")
+    DECRYPT_CMD=(gpg --batch --homedir "$GPG_HOMEDIR" --decrypt "$BACKUP_FILE")
 elif [[ "$BACKUP_FILE" == *.gz ]]; then
     # Plaintext gzip backup — VULN-6.7 requires explicit opt-in
     if [[ "$ALLOW_PLAINTEXT" != "true" ]]; then

@@ -64,6 +64,8 @@ if [[ -f "$ENV_FILE" ]]; then
     done < "$ENV_FILE"
 fi
 
+GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"
+
 # ── [PHASE_7 / FLEET_MODE] CLI seam — عقد backends.py الموثق ────────────────
 # restore_guarded.sh --deployment <id> --backup <backup_id> [ --admin <id> ]
 # يستوعب نداء botctl restore (الرايات تتقدم على متغيرات البيئة القائمة).
@@ -364,7 +366,7 @@ if [[ ! -f "$SIGNATURE_FILE" ]]; then
     rm -f "$PAUSED_ACK_FILE"
     exit 1
 fi
-if ! gpg --verify "$SIGNATURE_FILE" "$ARTIFACT_PATH" >/dev/null 2>&1; then
+if ! gpg --homedir "$GPG_HOMEDIR" --verify "$SIGNATURE_FILE" "$ARTIFACT_PATH" >/dev/null 2>&1; then
     write_state "failed" "GPG signature verification FAILED for ${ARTIFACT}"
     send_alert "🚨 [RESTORE] aborted: GPG signature verification FAILED for ${ARTIFACT}. DB UNTOUCHED. Possible tampering."
     rm -f "$PAUSED_ACK_FILE"
@@ -416,7 +418,7 @@ if ! SANITY_ERR="$(run_sanity_checks "$PRE_MIGRATION_VERSION" 2>&1 >/dev/null)";
         exit 1
     fi
     # Re-verify the safety signature (R11 still holds during rollback).
-    if ! gpg --verify "$SAFETY_SIG" "$SAFETY_ARTIFACT_PATH" >/dev/null 2>&1; then
+    if ! gpg --homedir "$GPG_HOMEDIR" --verify "$SAFETY_SIG" "$SAFETY_ARTIFACT_PATH" >/dev/null 2>&1; then
         write_state "failed" "rollback aborted: safety artifact signature verification FAILED"
         send_alert "🚨 [RESTORE] CRITICAL: rollback aborted — safety artifact signature verification FAILED. Manual recovery required."
         rm -f "$PAUSED_ACK_FILE"
