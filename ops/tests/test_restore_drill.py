@@ -111,6 +111,11 @@ class TestDrillStaticGates:
                       "referrals", "referral_commissions"):
             assert table in content, f"drill missing table: {table}"
 
+    def test_core_settings_keys_are_comma_delimited(self):
+        content = _read("ops/backup/restore_drill.sh")
+        assert 'DRILL_SETTINGS_KEYS="\'dollar_rate\',\'emergency_stop\',\'store_mode\',\'min_deposit\'"' in content
+        assert '"SELECT count(*) FROM settings WHERE key IN (${DRILL_SETTINGS_KEYS})"' in content
+
     def test_row_count_tolerance_formula(self):
         """abs(src-dst) <= max(50, 2% src) — both counts logged."""
         content = _read("ops/backup/restore_drill.sh")
