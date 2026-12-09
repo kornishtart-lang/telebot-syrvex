@@ -7,8 +7,10 @@
 #   1. docker compose up -d db2            (and waits until healthy)
 #   2. init_db inside the bot container    (Base.metadata.create_all — the boot
 #      path; creates the 14 ORM tables. NOT modified by the migration layer)
-#   3. python3 ops/db/migrate.py up        (applies 0001–0004, each in ONE
-#      transaction, checksum-verified)
+#   3. python3 ops/db/migrate.py up        (applies ALL pending migrations
+#      up the chain — currently 0001→0017, each in ONE transaction,
+#      checksum-verified; [V18.1/F7-4] was previously mis-documented as
+#      "0001–0004" while it actually applies everything pending)
 #   4. python3 ops/db/migrate.py verify    (drift gate — must exit 0)
 #
 # Existing production databases do NOT use this script — they use:

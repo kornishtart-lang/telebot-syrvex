@@ -70,7 +70,18 @@ unzip -o telegram-shop-bot-HOTFIX-patch.zip -d .
 python3 -m compileall -q modules/smm/handlers/smm_admin.py
 
 # 3) طبّق الترحيلين المعلّقين (آمن ومتكرر — idempotent)
+#    [V18.1/F7-4 — القاعدة الواحدة] التثبيت الجديد = bash ops/db/db_setup.sh
+#    حصراً · القاعدة القائمة = status ثم up · أي رفض يُقرأ من preflight.
 python3 ops/db/migrate.py up        # ← applied 0010_sms_orders + applied 0011_smm_orders
+#
+#    ⚠️ [V18.1/F7-3] لو عدّلتَ ملف ترحيل مطبَّق بالفعل (كما في هذا الـ
+#    hotfix على نشر قائم) فكل up لاحق يرفض بـ TAMPER REFUSAL (exit 2) —
+#    فك القفل بالتصريح الصريح بعد فحص الملف يدوياً:
+#      python3 ops/db/migrate.py rebaseline 0010 --i-verified-the-file
+#      python3 ops/db/migrate.py rebaseline 0011 --i-verified-the-file
+#      python3 ops/db/migrate.py up
+#    (rebaseline يرفض بلا العلم، ويرفض على نسخة غير مطبَّقة أصلاً، ويوثّق
+#    من أعاد الختم ومتى في schema_migrations.applied_by)
 
 # 4) تحقق شامل
 python3 ops/db/migrate.py status    # كل الصفوف applied / ok

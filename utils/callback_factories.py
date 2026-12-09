@@ -39,7 +39,7 @@ class CartCallback(CallbackData, prefix="cart"):
 
 class WalletCallback(CallbackData, prefix="wallet"):
     """CallbackData لأزرار المحفظة"""
-    action: str # 'main', 'deposit', 'withdraw'
+    action: str # 'main', 'deposit'  # [V18/PHASE_1] 'withdraw' حُذف مع السحب
 
 class DepositMethodCallback(CallbackData, prefix="dep_method"):
     """CallbackData لاختيار طريقة الشحن"""
@@ -375,20 +375,24 @@ class TsaAdminCallback(CallbackData, prefix="tsaadm"):
     value: Optional[str] = None  # صفحة/معرف (retry:{id} عبر value)
 
 
+# [V18 / PHASE_4] رحلة USDT-TXID: شبكة من قدرات المزوّد (محدودة الطول —
+# TRC20/BEP20) ونسخ العنوان (toast) — مصانع CallbackData (بوابة P-54).
+# [PHASE_16] docstring القديمة (BEP20/ERC20/SOL — لا TRC20) سقطت مع
+# white-label: الشبكات الآن من ProviderCapabilities حصراً (D-10).
 class TsaNetCallback(CallbackData, prefix="tsa_net"):
-    """[PHASE_16 / 16-4] اختيار شبكة الكريبتو (BEP20/ERC20/SOL — لا TRC20)."""
+    """اختيار شبكة إيداع USDT (من ProviderCapabilities.crypto_txid_networks)."""
     network: str
 
 
-class CryptoDepositCallback(CallbackData, prefix="depcry"):
-    """[PHASE_16 / 16-7] أفعال رحلة الإيداع الكريبتو للمستخدم.
+class TxidCopyCallback(CallbackData, prefix="txidcopy"):
+    """نسخ عنوان المحفظة (toast بلا حالة)."""
+    network: str
 
-    القيم المسموحة لـ action: 'cancel' (إلغاء الطلب قبل أي دفعة مرصودة) ·
-    'retry' (إعادة إنشاء العنوان بعد فشل الإنشاء — F-17).
-    """
-    action: str
-    deposit_id: int
 
+# [V18 / PHASE_4 / D-7] CryptoDepositCallback (depcry:) حُذف مع رحلة
+# white-label — أزرارها القديمة في البرية يسقطها حرس الكولباكات اليتيمة
+# (fallback_buttons) برسالة انتهاء الصلاحية القائمة (البادئة تبقى مسموحة
+# في RBAC لتفادي الرفض الصامت للزبائن القدامى).
 
 class WalletHistoryCallback(CallbackData, prefix="whis"):
     """[PHASE_17 / 17-1] «🧾 معاملاتي» — ترقيم الصفحات + الفلاتر.
@@ -397,27 +401,6 @@ class WalletHistoryCallback(CallbackData, prefix="whis"):
     """
     page: int = 0
     flt: str = "all"
-
-
-class WdCallback(CallbackData, prefix="wd"):
-    """[PHASE_18 / 18-و] رحلة سحب المستخدم.
-
-    القيم المسموحة لـ action: 'withdraw' (مدخل السحب) · 'dest_sham' ·
-    'dest_syriatel' · 'confirm'.
-    """
-    action: str
-
-
-class WdAdminCallback(CallbackData, prefix="wdadm"):
-    """[PHASE_18 / 18-ز] طابور سحب الأدمن.
-
-    القيم المسموحة لـ action: approve | do_approve | reject_ask | do_reject |
-    check | page.
-
-    ⚠️ أسوأ حالة «wdadm:do_approve:9999999999» ≈ 24 بايت — ضمن حد 64.
-    """
-    action: str
-    value: Optional[int] = None  # معرف طلب السحب / رقم الصفحة
 
 
 

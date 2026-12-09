@@ -83,6 +83,22 @@ class WalletService:
 
     @staticmethod
     async def _execute_update(session, target_uid, delta_cents, log_type, reason, op_admin_id) -> Tuple[bool, Any]:
+        """[TH-3-FIX] تحديث الرصيد ذرياً على أي محرك (SQLite/PostgreSQL):
+
+        * ``with_for_update`` يبقى للقراءة الأولية (على PG يُسلسل المعاملات
+          فيكون سجل before/after دقيقاً؛ على SQLite لا قيمة له).
+        * الكتابة نفسها صارت **نسبية بالـSQL** (``balance = balance + :delta``)
+          بشرط ذري ``balance + :delta >= 0`` بدل الكتابة بقيمة مطلقة محسوبة
+          في بايثون — الكتابة المطلقة كانت تفقد التحديثات المتزامنة على
+          SQLite (برهان F: 30 تحديثاً متزامناً فقد كل حساب تحديثين من ثلاثة:
+          100100 بدل 100300) لأن كل كاتب يكتب قيمته المحسوبة من قراءة
+          قديمة فتمحو الكتابة الأخيرة السابقة (lost update كلاسيكي). العبارة
+          النسبية تنفَّذ ذرية على المحركين فتُطبَّق كل الفروق مهما تزامنت.
+        * القيد في الـFinancialLog يُشتق من قيمة القراءة **بعد** التحديث داخل
+          نفس المعاملة (balance_after - delta) فيكون مطابقاً للقيمة المخزنة
+          فعلاً التي أوصلها عبارة UPDATE ذاتها."""
+        from sqlalchemy import update as _sa_update
+
         stmt = select(User).where(User.telegram_id == target_uid).with_for_update()
         result = await session.execute(stmt)
         user = result.scalar_one_or_none()
@@ -94,12 +110,29 @@ class WalletService:
         if balance_before + delta_cents < 0:
             return False, "رصيد غير كافٍ"
 
-        user.balance += delta_cents
+        # ── الكتابة النسبية الذرية (لا قيمة مطلقة من بايثون أبداً)
+        upd = (_sa_update(User)
+               .where(User.telegram_id == target_uid,
+                      User.balance + int(delta_cents) >= 0)
+               .values(balance=User.balance + int(delta_cents))
+               .execution_options(synchronize_session=False))
+        upd_res = await session.execute(upd)
+        if not upd_res.rowcount:
+            # تراجع الرصيد تحت الصفر في السباق بين القراءة والكتابة
+            return False, "رصيد غير كافٍ"
+
+        # القراءة الطازجة داخل نفس المعاملة لقيمة السجل (لا التخمين)
+        fresh = await session.execute(
+            select(User.balance).where(User.telegram_id == target_uid))
+        balance_after = int(fresh.scalar_one())
+        # مزامنة كائن ORM (القراءة القديمة صارت باطلة)
+        user.balance = balance_after
+
         log = FinancialLog(
             user_id=target_uid,
             amount=delta_cents,
-            balance_before=balance_before,
-            balance_after=user.balance,
+            balance_before=balance_after - int(delta_cents),
+            balance_after=balance_after,
             type=log_type,
             reason=reason,
             admin_id=op_admin_id
@@ -122,9 +155,14 @@ class WalletService:
             logger.error(f"Error in get_pending_deposit: {e}")
             return None
 
-    async def approve_deposit(self, deposit_id: int, final_amount_cents: int, admin_id: int) -> Tuple[bool, str]:
+    async def approve_deposit(self, deposit_id: int, final_amount_cents: int, admin_id: int, tx_ref: str = "", allow_no_tx: bool = False) -> Tuple[bool, str]:
         try:
-            return await db_manager.process_deposit_approval(deposit_id, final_amount_cents, admin_id)
+            # [V19/PHASE_1/D-1] tx_ref (رقم عملية صريح من الأدمن) وallow_no_tx
+            # (تخطٍّ موثّق «غير موصى به») يمرّان للمستودع — بلا القيمة = بلا
+            # تغيير عن المسار القائم (R13).
+            return await db_manager.process_deposit_approval(
+                deposit_id, final_amount_cents, admin_id,
+                tx_ref=tx_ref, allow_no_tx=allow_no_tx)
         except Exception as e:
             logger.error(f"Error in approve_deposit: {e}")
             return False, f"خطأ داخلي: {str(e)}"

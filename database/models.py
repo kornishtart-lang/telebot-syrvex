@@ -306,12 +306,14 @@ class PendingDeposit(Base):
     """نموذج طلبات شحن الرصيد قيد الانتظار
 
     [PLAN_TSA v2.0 / PHASE_15 — 0014] أعمدة الدفع التلقائي عبر TSA (D4):
-    provider/external_tx_id/currency/raw_amount_text/fx_rate_used/track_id/
-    crypto_address/expires_at. الفهرس الفريد الجزئي على external_tx_id هو
-    خط الدفاع الأخير ضد الائتمان المزدوج تحت أي سباق (webhook × find_tx ×
-    أدمن يدوي) — NULL (غير المكتمل) مستثنى بالمسند الجزئي. المرآة الحرفية
-    للترحيل: postgresql_where/sqlite_where معاً حتى تحملها create_all على
-    SQLite (بيئة الاختبار) وPG على السواء — نمط uq_products_provider_pack.
+    provider/external_tx_id/currency/raw_amount_text/fx_rate_used/crypto_address.
+    [V18/PHASE_5/0017] عمودا white-label (track_id/expires_at) حُذفا — لا
+    عناوين مؤقتة بعد اليوم (D-7) · crypto_address تخزن العنوان الثابت
+    المعروض لرحلة TXID · الفهرس الفريد الجزئي على external_tx_id هو خط
+    الدفاع الأخير ضد الائتمان المزدوج تحت أي سباق (find_tx × أدمن يدوي ×
+    TXID) — NULL (غير المكتمل) مستثنى بالمسند الجزئي، وD-9 يمدّه لرقوم
+    USDT-{NET}:{txid}. المرآة الحرفية للترحيل: postgresql_where/sqlite_where
+    معاً — نمط uq_products_provider_pack.
     """
     __tablename__ = 'pending_deposits'
     __table_args__ = (
@@ -322,12 +324,7 @@ class PendingDeposit(Base):
             postgresql_where=text('external_tx_id IS NOT NULL'),
             sqlite_where=text('external_tx_id IS NOT NULL'),
         ),
-        Index(
-            'idx_pending_deposits_track_id',
-            'track_id',
-            postgresql_where=text('track_id IS NOT NULL'),
-            sqlite_where=text('track_id IS NOT NULL'),
-        ),
+        # [V18/PHASE_5] فهرس track_id حُذف مع عمودي white-label
     )
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(BigInteger, ForeignKey('users.telegram_id'), nullable=False)
@@ -341,46 +338,57 @@ class PendingDeposit(Base):
     final_amount_cents = Column(BigInteger, nullable=True)
     status = Column(Enum(DepositStatus), default=DepositStatus.PENDING)
     # [PLAN_TSA v2.0 / PHASE_15 — 0014] أعمدة الدفع التلقائي عبر TSA (D4)
-    provider = Column(String(32), nullable=False, default='manual')  # tsa_sham | tsa_syriatel | tsa_crypto | manual
-    external_tx_id = Column(String(128), nullable=True)   # رقم العملية / track_id — UNIQUE جزئي
+    provider = Column(String(32), nullable=False, default='manual')  # tsa_sham | tsa_syriatel | apisyria_usdt_* | manual
+    external_tx_id = Column(String(128), nullable=True)   # رقم العملية أو USDT-{NET}:{txid} — UNIQUE جزئي (D-9)
     currency = Column(String(16), nullable=True)           # SYP | USD | EUR | USDT
     raw_amount_text = Column(String(32), nullable=True)     # المبلغ الخام نصاً من المزوّد (D18)
     fx_rate_used = Column(String(32), nullable=True)       # syp_per_usd المستخدم عند الائتمان (D13)
-    track_id = Column(String(128), nullable=True)          # تتبع الكريبتو — مفتاح webhook الأساسي (D19)
-    crypto_address = Column(String(128), nullable=True)    # عنوان الإيداع الكريبتو (إعادة عرضه بلا نداء جديد)
-    expires_at = Column(DateTime(timezone=True), nullable=True)  # صلاحية عنوان الكريبتو
+    # [V18/PHASE_5/0017] track_id/expires_at حُذفا مع white-label (D-7)
+    crypto_address = Column(String(128), nullable=True)    # عنوان USDT الثابت المعروض (رحلة TXID)
+    # [TH-4-FIX / V16 — 0016] حساب سيريتيل المختار للتناوب عند بدء الرحلة —
+    # يُحفظ على الصف (كان في FSM حصراً) لتتحقق عليه المصالحة وزر إعادة التحقق
+    # لا على الحساب الرئيسي (برهان E: إيداعات حسابات الأصدقاء كانت تُرفض 48س).
+    provider_gsm = Column(String(32), nullable=True)
+    # [V19 / PHASE_2 / D-4 — 0018] سعر ل.س/$ المثبّت **لحظة إدخال المبلغ** —
+    # يُستخدم عند الائتمان خلال نافذة الرحلة (ساعتان) بدل سعر لحظة التحقق:
+    # انزياح السعر كان يولّد إشعار mismatch كاذباً (B-3a). NULL (تاريخي/دولار)
+    # = السعر الحالي كما كان قبل V19 — R13 توافق خلفي.
+    fx_rate_pinned = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = _updated_at_column()  # 
     
     user = relationship('User')
 
-class WithdrawalRequest(Base):
-    """[PLAN_TSA v2.0 / PHASE_18 — 0015 / ADR-0025] جدول طلبات السحب
-    (withdrawal_requests) — عرف 0011 (جدول ميزة مستقل بذاته).
+class RechargeRequest(Base):
+    """[V18 / PHASE_5 / 0017 / O-1 · O-2 · D-13] جدول طلبات شحن الرصيد
+    (recharge_requests) — بديل withdrawal_requests لسجلات mobile_recharge
+    (عمود provider منذ اليوم الأول — التبديل المستقبلي بلا ترحيل قاعدة).
 
-    الحالة نص + CHECK بدل enum أصلي (أسهل عكساً في down وأبسط في SQLite
-    الاختبارات — E-b/18-ج): PENDING | PROCESSING | COMPLETED | FAILED |
-    REJECTED. الخصم فوري عند الطلب (E3) والنداء خارج المعاملة (CORE-020).
+    الحالة نص + CHECK (عرف 0015): PENDING | PROCESSING | COMPLETED | FAILED ·
+    idempotency_key UNIQUE (D-11: يُولَّد قبل النداء ويُعاد إرساله حرفياً عند
+    إعادة التحقق) · الخصم من المحفظة بمعاملة الشراء القائمة والنداء خارج
+    المعاملة (CORE-020).
     """
-    __tablename__ = 'withdrawal_requests'
+    __tablename__ = 'recharge_requests'
     __table_args__ = (
-        Index('ix_withdrawals_user_status_created',
+        Index('ix_recharge_user_status_created',
               'user_id', 'status', 'created_at'),
-        Index('ix_withdrawals_status_created', 'status', 'created_at'),
+        Index('ix_recharge_status_created', 'status', 'created_at'),
     )
     id = Column(Integer, primary_key=True, autoincrement=True)
     user_id = Column(BigInteger, ForeignKey('users.telegram_id'), nullable=False)
-    amount_cents = Column(BigInteger, nullable=False)
-    provider = Column(String(32), nullable=False)      # tsa_sham | tsa_syriatel | mobile_recharge
-    destination = Column(String(128), nullable=False)  # to_address (شام) | to_gsm (سيريتيل)
-    resolved_name = Column(String(128), nullable=True)  # اسم المستلم المحلول (شام — E9)
-    tx_ref = Column(String(128), nullable=True)          # مرجع العملية الخارجي (tran_id/billcode)
+    provider = Column(String(32), nullable=False)      # tsa | apisyria
+    source = Column(String(32), nullable=True)          # الحساب المصدر (gsm أو كود كاش — §4.7/D-17)
+    category = Column(String(16), nullable=True)        # فئة الشحن (apisyria) أو NULL (tsa حر المبلغ)
+    charged_cents = Column(BigInteger, nullable=False)  # المخصوم من محفظة الزبون
+    cost_amount = Column(Numeric(14, 2), nullable=True)  # sent_amount لدى المزوّد (تدقيق/ربح)
+    target_gsm = Column(String(16), nullable=False)     # الرقم المشحون
+    idempotency_key = Column(String(64), nullable=True, unique=True)  # D-11
+    ref = Column(String(128), nullable=True)             # bill_code (TSA) · idempotency_key (apisyria)
     status = Column(String(16), nullable=False, default='PENDING')
-    admin_id = Column(BigInteger, nullable=True)        # من اعتمد/رفض (NULL = تلقائي)
     failure_reason = Column(Text, nullable=True)
     processed_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = _updated_at_column()
 
     user = relationship('User')
 

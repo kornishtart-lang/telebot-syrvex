@@ -12,6 +12,15 @@
 > الطلبات · مصفوفة الأخطاء · white-label بمعاملاته). كل بند أدناه من
 > الخطة حرفياً — أي انحراف مستقبلي عن الوثائق الحية يُوثَّق هنا ولا
 > يُحسم ذاتياً.
+>
+> **[V14-LIVE-ENVELOPE — تعديل موثّق 2026-12-05]:** إعادة عرض حية للوثائق
+> (tsa-api.com/api/docs) كشفت أن **كل** الردود تُغلَّف ``{success, data}``،
+> وأن ``find_tx`` يعيد ``found`` و``transaction`` **داخل data** لا في جذر
+> الرد (كما كانت هذه المواصفة تفترض والعميل يقرأ) — فكان كل تحقق إيداع
+> يُقرأ «غير موجودة» وتسقط الرحلة 3 محاولات ثم تحويلاً يدوياً (بلاغ
+> المالك الحرفي). البنود أدناه صُحّحت على الحي، والعميل
+> (``services/tsa_client.py`` — V14-LIVE-ENVELOPE) يقرأ الغلاف الحي
+> مع توافق الشكل المسطح القديم. تفاصيل الحقول الحية حرفياً في §3.3.
 
 ---
 
@@ -66,8 +75,31 @@
   العملة قابلة للتحويل (SYP/USD).
 - **HTTP 200 رغم عدم الوجود** — يعيد `found: false` (لا خطأ 404 أبداً
   هنا؛ تأكيد حي).
-- الرد عند الوجود: `tran_id` · `amount` · `currency` · `datetime` ·
-  `from_name`.
+- [V14-LIVE-ENVELOPE] الرد عند الوجود (الحرفي الحي — الغلاف `{success,
+  data}` وصف العملية تحت `data.transaction`):
+```json
+{
+  "success": true,
+  "data": {
+    "found": true,
+    "transaction": {
+      "tran_id": "288100001", "from_name": "Sender", "to_name": "Receiver",
+      "currency": "SYP", "amount": 8500,
+      "datetime": "2026-06-15 09:22:11",
+      "account": "b7c2d1e0f9a84b5632109876fedcba98", "note": ""
+    },
+    "account": {"account_address": "a8f3e2b1c9d04f5678901234abcdef01"}
+  }
+}
+```
+- [V14-LIVE-ENVELOPE] رصيد شام الحي (`action=balance`) **مصفوفة عملات**
+  (محفظة شام تحمل SYP+USD+EUR معاً):
+```json
+{"success": true, "data": {"account_address": "...", "balances": [
+  {"currency": "USD", "balance": 0.05},
+  {"currency": "SYP", "balance": 6880},
+  {"currency": "EUR", "balance": 0}]}}
+```
 
 #### سيريتيل كاش (⚠️ CRITICAL — الشرط الثلاثي):
 `GET ?resource=syriatel&action=find_tx&gsm=<رقم المتجر>&tx=<رقم العملية>`
@@ -79,6 +111,24 @@
   شرط يُرفض بسببه الدقيق للأدمن:
   - `tsaadm_verify_rej_outgoing` — العملية صادرة (`history_type=outgoing`)
   - `tsaadm_verify_rej_status` — الحالة غير مكتملة (`status != "1"`)
+- [V14-LIVE-ENVELOPE] الرد عند الوجود (الحرفي الحي — أسماء مختلفة عن شام:
+  `transaction_no` · `date` · `from`، **وبلا حقل currency أصلاً** لأن
+  سيريتيل كاش ل.س حصراً — العميل يطبق SYP افتراضاً):
+```json
+{
+  "success": true,
+  "data": {
+    "found": true,
+    "transaction": {
+      "transaction_no": "600100002", "date": "2026-06-14 18:40:02",
+      "from": "09440000002", "to": "09330000001",
+      "amount": "5000", "fee": "0", "channel": "أقرب إليك",
+      "status": "1", "history_type": "incoming"
+    },
+    "account": {"gsm": "09330000001"}
+  }
+}
+```
 
 #### أنواع المبالغ المختلطة (D18):
 رصيد شام يعود **أرقاماً JSON** (مثل `0.05`) ورصيد سيريتيل يعود **نصاً**
@@ -92,12 +142,25 @@
 |---|---|---|---|
 | `sham_transfer` | `POST ?resource=shamcash&action=transfer&account_address=<عنوان المرسل>` | `{to_address, amount: str, currency, note, pin}` — العنوان في query والباقي في الجسم حرفياً | `tran_id` · `amount` · `currency` · `to_address` |
 | `syriatel_transfer_cash` | `POST ?resource=syriatel&action=transfer_cash` | `{gsm, to_gsm, amount: str, pin_code}` — to_gsm/amount/pin_code في الجسم حصراً | `tran_id` · `source_gsm` · `beneficiary_gsm` · `amount` · `fee` |
-| `mobile_recharge` | `POST ?resource=syriatel&action=mobile_recharge` | `{gsm, to_gsm, amount: str, pin_code}` | `bill_code` · `recharge_amount` · `tax` · `fee` |
+| `mobile_recharge` | `POST ?resource=syriatel&action=mobile_recharge` | `{gsm, to_gsm, amount: str, pin_code}` | **مظروف `success`** + `data: {recharge_amount, tax, fee_amount, (bill_code اختياري)}` — انظر التصحيح الميداني أدناه |
 | `resolve_sham_recipient` | `GET ?resource=shamcash&action=resolve&account_address&to_address` | — (بلا جسم) | `address` · `name` · `account_number` |
 
 - **`amount` في `mobile_recharge` هو المبلغ المخصوم كاملاً شاملاً الضريبة
   والعمولة** (عقد §3.3 «amount هو المبلغ المخصوم») — والرد يوثق
   `recharge_amount` الحقيقية + `tax` + `fee` (E13).
+- **[الانحراف #V18.1-DEV-1 — مُصحَّح بدليل ميداني 2026-12-08]:** الصف
+  أعلاه ادّعى سابقاً أن رد `mobile_recharge` يعيد `bill_code ·
+  recharge_amount · tax · fee` — ادعاء انتُقل بالنسخ من سلوك
+  `transfer_cash` ولم يُبرهن ميدانياً. **التجربة الحية للمالك على بوت
+  منشور (أول تشغيل V18 — 2026-12-08) دحضته**: شحن نُفِّذ وتحقق منه
+  المزوّد بينما الرد لم يحمل `bill_code` أصلاً، فصنَّفه البوت (بقاعدة
+  M-1 القديمة) حالةً مجهولة وحوّله للمراجعة اليدوية. **الشكل الحاكم
+  للرد الحي**: مظروف `{success: true|false, message?, data:
+  {recharge_amount, tax, fee_amount, (bill_code اختياري)}}` — النجاح
+  يُقرأ من مظروف `success:true` حصراً (قرار المالك F-O5 / استبدال A-1
+  في خطة V18.1) · مظروف `success:false` مع HTTP 200 = فشل أعمال معلوم
+  (رسالة المزوّد في `message`) · العمولة باسم `fee_amount` لا `fee`.
+  المصدر الحاكم عند أي تعارض مستقبلي: الدليل الحي لا هذا التوثيق.
 - صادر شام كاش يُفتح **24 ساعة بعد ربط الحساب** (لا يهم الإيداع — يهم
   السحب PHASE_18 فقط).
 - `transfer` **غير تكافؤية** (لا مفتاح idempotency موثق): انقطاع الشبكة
@@ -129,13 +192,21 @@
 ```json
 {
   "amount": "10.00",
-  "currency": "USDT",
+  "pay_currency": "USDT",
   "network": "BEP20",
   "order_id": "DEP-123",
   "lifetime": 60,
   "under_paid_coverage": 2
 }
 ```
+
+> **[V14-LIVE-ENVELOPE]:** اسم معامل العملة في الجسم **`pay_currency`**
+> حرفياً (توثيق tsa-api.com/api/docs الحي — قائمة معاملاته: amount ·
+> pay_currency · network · order_id · email · description · lifetime ·
+> under_paid_coverage). الاسم `currency` ليس معاملاً موثقاً ويرجَّح أن
+> يُرفض بـ400 «معاملات ناقصة» — كان العميل يرسله فيفشل إنشاء كل عنوان
+> إيداع USDT. العميل الآن يرسل `pay_currency` (الوسيطة الداخلية تحتفظ
+> باسم `currency` حفاظاً على العقد §11).
 
 - `network`: الشبكات المدعومة هي `BEP20/ERC20/SOL/BTC/LTC/TRX/GRAM` —
   **USDT حصراً على الثلاث الأولى (BEP20/ERC20/SOL)**؛ **TRC20 غير موجودة

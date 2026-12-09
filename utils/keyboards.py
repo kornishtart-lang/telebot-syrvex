@@ -14,7 +14,7 @@ from utils.callback_factories import (
     DepositMethodCallback, DepositAdminCallback,
     LanguageCallback,
     CancelCallback,
-    WalletHistoryCallback, WdCallback,
+    WalletHistoryCallback,
 )
 from services.permission_service import permission_service
 
@@ -449,13 +449,11 @@ def get_product_detail_keyboard(product_id: int, category_id: int, lang: str = "
     return builder.as_markup()
 
 
-def get_wallet_keyboard(lang: str = "ar", user=None,
-                        payout_enabled: bool = False) -> InlineKeyboardMarkup:
+def get_wallet_keyboard(lang: str = "ar", user=None) -> InlineKeyboardMarkup:
     """إنشاء أزرار قسم المحفظة باستخدام CallbackData
 
     [PLAN_TSA v2.0 / PHASE_17 — 17-3] + صف [🧾 معاملاتي] + [💳 إيداعاتي]
-    (قراءة فقط). [PHASE_18 — 18-ي] + [💸 السحب] شرطي payout_enabled (يُقيَّم
-    من المستدعي async ويمرَّر هنا — الكيبوردات متزامنة).
+    (قراءة فقط). [V18/O-1] زر السحب حُذف نهائياً مع ميزة السحب كاملة.
     """
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text=get_text('btn_deposit', lang),
@@ -468,42 +466,112 @@ def get_wallet_keyboard(lang: str = "ar", user=None,
     builder.row(InlineKeyboardButton(
         text=get_text('my_deposits_title', lang).replace("<b>", "").replace("</b>", ""),
         callback_data=WalletCallback(action="my_deposits").pack()))
-    # [PHASE_18] السحب — شرطي payout_enabled
-    if payout_enabled:
-        builder.row(InlineKeyboardButton(
-            text=get_text('wd_title', lang).replace("<b>", "").replace("</b>", ""),
-            callback_data=WdCallback(action="withdraw").pack()))
     builder.row(InlineKeyboardButton(text=get_text('btn_back', lang),
                                      callback_data=MainMenuCallback(action="back_to_main").pack()))
     return builder.as_markup()
 
 
-def get_deposit_methods_keyboard(methods: List[Any], lang: str = "ar",
-                                auto_ready_ids: Optional[set] = None
-                                ) -> InlineKeyboardMarkup:
-    """إنشاء قائمة طرق شحن الرصيد المتاحة باستخدام CallbackData
+def split_deposit_method_groups(methods: List[Any],
+                                auto_ready_ids: Optional[set] = None):
+    """[V20-P1/O-4/D-4] التقسيم الموحد لقائمة طرق الشحن (مصدر واحد
+    للأزرار ولنص الشاشة): ``(جاهز تلقائي حقيقةً, البقية)``.
 
-    [V7-PANEL-DRIVEN-CONFIG] شارة ⚡ **لجهوزية حقيقية فقط** (auto_ready_ids —
-    يحسبها المستدعي من is_auto_journey_ready، نفس مقياس توجيه deposit_step2).
-    قبل V7 كانت الشارة تُعرض لمجرد وجود code بينما الرحلة تقع يدوية عند
-    تعطّل التلقائي → وعد كاذب يخلط اليدوي بالتلقائي في ذهن المستخدم.
-    الطرق غير الجاهزة/بلا كود تُعرض كما هي بلا شارة (مسار يدوي صريح)."""
+    * الجاهز حصراً = نفس مقياس ترويج deposit_step2 (auto_ready_ids + كود)
+      — لا وعد كاذب (بلاغ الميدان C1/C2: أزرار بلا اسم طريقة وبلا فعل).
+    * البقية = اليدوي أولاً ثم التلقائي غير الجاهز (يظهر بلا شارة =
+      يدوي صريح F-5 — رحلته تقع يدوية فعلاً عند عدم الجهوزية)."""
+    ready = [m for m in methods
+             if (auto_ready_ids is not None and m.id in auto_ready_ids
+                 and getattr(m, "code", None))]
+    manual = [m for m in methods if m not in ready and not getattr(m, "code", None)]
+    not_ready_auto = [m for m in methods if m not in ready and m not in manual]
+    return ready, manual + not_ready_auto
+
+
+def get_deposit_methods_keyboard(methods: List[Any], lang: str = "ar",
+                                 auto_ready_ids: Optional[set] = None
+                                 ) -> InlineKeyboardMarkup:
+    """قائمة طرق شحن الرصيد — [V20-P1/O-4/D-4] **الأزرار = الطرق حصراً**:
+    ترويستا المجموعتين صارت نصاً في رسالة الشاشة
+    (``deposit_methods_screen_text`` — تُستدعى من deposit_step1) لا أزرار
+    noop كاملة العرض (كل صف زر في تيليغرام يبدو زر طريقة قابلاً للنقر —
+    بلاغ الميدان C1: الزبون يضغطه ولا شيء يحدث).
+
+    [V20-P1/O-4] شارة ⚡ تعود **على زر كل طريقة تلقائية جاهزة حقيقةً**
+    (نفس مقياس auto_ready_ids — «سيريتيل كاش ⚡») · غير الجاهزة واليدوية
+    بلا شارة (يدوي صريح F-5 كما هو). معالج ``dep_method_group_none``
+    يبقى في wallet.py شاهد قبر للأزرار القديمة العالقة (توافق R13)."""
+    ready, rest = split_deposit_method_groups(methods, auto_ready_ids)
     builder = InlineKeyboardBuilder()
-    for m in methods:
-        name = m.name
-        if (auto_ready_ids is not None and m.id in auto_ready_ids
-                and getattr(m, "code", None)):
-            name = f"{name} ⚡"
-        builder.row(InlineKeyboardButton(text=name,
-                                         callback_data=DepositMethodCallback(method_id=m.id).pack()))
+    for m in ready:
+        builder.row(InlineKeyboardButton(
+            text=f"{m.name} ⚡",
+            callback_data=DepositMethodCallback(method_id=m.id).pack()))
+    for m in rest:
+        builder.row(InlineKeyboardButton(
+            text=m.name,
+            callback_data=DepositMethodCallback(method_id=m.id).pack()))
     builder.row(InlineKeyboardButton(text=get_text("btn_back", lang),
                                      callback_data=WalletCallback(action="main").pack()))
     return builder.as_markup()
 
 
-def get_deposit_verification_keyboard(deposit_id: int, amount_cents: int = 0, lang: str = "ar") -> InlineKeyboardMarkup:
-    """أزرار مراجعة طلب الشحن للمشرفين باستخدام CallbackData"""
+def deposit_methods_screen_text(methods: List[Any], auto_ready_ids: Optional[set],
+                                lang: str = "ar") -> str:
+    """[V20-P1/O-4/D-4] نص شاشة قائمة الطرق: العنوان + ترويستا المجموعتين
+    **نصاً** (كل مجموعة عند توفر أعضائها فقط — لا ترويسة يتيمة) + الدليل
+    المُعاد صياغته ليطابق الشكل النهائي (الشارة على الزر لا الترويسة)."""
+    ready, rest = split_deposit_method_groups(methods, auto_ready_ids)
+    parts = [get_text("wallet_choose_method", lang)]
+    if ready:
+        parts.append(get_text("wallet_methods_group_auto", lang))
+    if rest:
+        parts.append(get_text("wallet_methods_group_manual", lang))
+    parts.append(get_text("wallet_method_legend", lang))
+    return "\n\n".join(parts)
+
+
+def get_deposit_verification_keyboard(deposit_id: int, amount_cents: int = 0, lang: str = "ar", provider: str = "") -> InlineKeyboardMarkup:
+    """أزرار مراجعة طلب الشحن للمشرفين باستخدام CallbackData
+
+    [V19/PHASE_1/D-1 — O-3] ``provider``: صفوف المزوّدين ذوي قدرة find_tx
+    (tsa_sham/tsa_syriatel) تحصل على مسار «اعتماد برقم العملية":
+      * ✅ اعتماد برقم العملية — FSM يسأل الرقم ثم يقيّد external_tx_id
+        (يغلق ثقب «نفس العملية والرصيد مرتين» في مساره الأخير المتبقي).
+      * ✏️ اعتماد بمبلغ مخصص · ❌ رفض — كما كانا (R13).
+      * ⏭ اعتماد بلا رقم (غير موصى به) — تخطٍّ صريح موثّق للأدمن.
+    الصفوف الأخرى (manual البحت) تبقى بلوحة اليوم حرفياً (R13 — العرف
+    القائم: approve_fixed_ask ذو الخطوة التأكيدية ثم القبول بالمبلغ)."""
     builder = InlineKeyboardBuilder()
+
+    is_tsa_find = provider in ("tsa_sham", "tsa_syriatel")
+    if is_tsa_find:
+        if amount_cents > 0:
+            from decimal import Decimal as _D
+            amount_display = _D(amount_cents) / _D(100)
+            builder.row(
+                InlineKeyboardButton(
+                    text=get_text("adm_deposit_approve_with_tx", lang,
+                                  amount=f"{amount_display:.2f}"),
+                    callback_data=DepositAdminCallback(
+                        action="approve_tx_ask", deposit_id=deposit_id,
+                        amount=amount_cents).pack()))
+        builder.row(
+            InlineKeyboardButton(
+                text=get_text("adm_deposit_approve_custom", lang),
+                callback_data=DepositAdminCallback(
+                    action="approve", deposit_id=deposit_id).pack()),
+            InlineKeyboardButton(
+                text=get_text("adm_deposit_reject", lang),
+                callback_data=DepositAdminCallback(
+                    action="reject", deposit_id=deposit_id).pack()))
+        builder.row(
+            InlineKeyboardButton(
+                text=get_text("adm_deposit_approve_bare", lang),
+                callback_data=DepositAdminCallback(
+                    action="approve_bare", deposit_id=deposit_id,
+                    amount=amount_cents or None).pack()))
+        return builder.as_markup()
 
     # زر القبول المباشر (مفيد جداً للقنوات)
     if amount_cents > 0:

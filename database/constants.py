@@ -101,8 +101,36 @@ PAYMENT_PROVIDER_CODES = {
 # مزوّد الإيداع اليدوي القائم (كل الصفوف التاريخية والإيداعات اليدوية الجديدة)
 PROVIDER_MANUAL = "manual"
 
-# [PHASE_16] الشبكات الكريبتوية المدعومة للعرض (USDT حصراً على الثلاث —
-# OD-6: BEP20 + SOL ابتداءً وERC20 لاحقاً — يُبنى الزر شرطياً من الثابت؛
-# TRC20 غير موجودة في TSA أصلاً — تحذير tsa_crypto_no_trc20 صريح)
-TSA_CRYPTO_NETWORKS = ("BEP20", "ERC20", "SOL")
+# [V20-P4/D-9 — بلاغ الميدان C6 «معاملاتي كأنها مسحوبة من دليل بها أكواد»]
+# أسماء عرض ودّية للمزوّدين في أسباب السجل المالي — مصدر واحد لجهتين:
+#   * كتابةً: wallet_repository.complete_auto_verified_deposit (السبب الجديد
+#     يُكتب بالاسم الودّي منذ الآن)؛
+#   * قراءةً/تعقيماً: wallet_history._sanitize_reason (أي كود خام tsa_*
+#     تاريخي مخزَّن في بيانات الإنتاج القديمة يُنظَّف **عند العرض** —
+#     D-11: صفر ترحيلات في V20).
+PROVIDER_DISPLAY_NAMES = {
+    "tsa_sham": "شام كاش ⚡",
+    "tsa_syriatel": "سيريتيل كاش ⚡",
+    "apisyria_sham": "شام كاش ⚡",
+    "apisyria_syriatel": "سيريتيل كاش ⚡",
+    "tsa_crypto": "USDT",
+}
+
+# [V18 / PHASE_4 / D-10] الشبكات الكريبتوية صارت **قدرة مزوّد** تُقرأ من
+# ProviderCapabilities.crypto_txid_networks (tsa=() — لا كريبتو على TSA
+# بعد هدم الويبهوك · apisyria=("TRC20","BEP20") يوم تفعيلها). الثابت
+# القديم حُذف (شبكات white-label ERC20/SOL/BTC/LTC/GRAM سقطت معه — خسارة
+# موثقة O-4) — الرحلة الجديدة (TXID) تقرأ الشبكات من القدرات حصراً.
+
+# [V18 / PHASE_4 / §6-أ-3] أكواد مؤهلة بالمزوّد لصفوف PendingDeposit الجديدة
+# (القيم القديمة tsa_* تبقى مقروءة — توافق خلفي R13 للصفوف التاريخية).
+# الربط code→(provider, method) يجري في طبقة الإيداع (لا في payment_methods).
+PROVIDER_DEPOSIT_CODES = {
+    ("tsa", "sham"): "tsa_sham",
+    ("tsa", "syriatel"): "tsa_syriatel",
+    ("apisyria", "sham"): "apisyria_sham",
+    ("apisyria", "syriatel"): "apisyria_syriatel",
+    ("apisyria", "usdt_trc20"): "apisyria_usdt_trc20",
+    ("apisyria", "usdt_bep20"): "apisyria_usdt_bep20",
+}
 

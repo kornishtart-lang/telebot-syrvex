@@ -2,7 +2,7 @@
 
 حارس دائم لفصل رحلات الإيداع عبر **dispatcher حقيقي** (لا استدعاء معالجات
 مباشر): راوتر المحفظة كاملاً بتضمينه الحقيقي (deposit_auto → deposit_crypto
-→ wallet_history → withdraw_user → deposit_manual → wallet_admin_deps —
+→ wallet_history → deposit_manual → wallet_admin_deps —
 نفس ترتيب wallet.py) داخل Dispatcher بذاكرة FSM حقيقية + بوت مسجِّل —
 ثم تغذية Update حقيقية كما يفعل تيليغرام.
 
@@ -165,15 +165,11 @@ async def rig(monkeypatch, fernet_key):
     الضبط من اللوحة — صفر env»: جاهزية V12 تتطلب مفتاحاً، وإلا كانت
     الرحلة تُعد جاهزة وتموت عند التحقق — الثغرة التي أغلقتها V12)."""
     from tests.tsa.conftest import patch_settings_store
-    from services.tsa_client import (
-        SETTINGS_KEY_TSA_API_KEY,
-        SETTINGS_KEY_TSA_MERCHANT_API_KEY,
-    )
+    from services.tsa_client import SETTINGS_KEY_TSA_API_KEY
     from utils.security import encrypt_value
     kv = dict(PANEL_KV)
     kv[SETTINGS_KEY_TSA_API_KEY] = encrypt_value("dispatcher-tsa-key")
-    kv[SETTINGS_KEY_TSA_MERCHANT_API_KEY] = encrypt_value(
-        "dispatcher-merchant-key")
+    # [V18/PHASE_4] مفتاح التاجر حُذف مع white-label
     patch_settings_store(monkeypatch, kv)
 
     from services import payment_service as ps_mod
@@ -292,7 +288,10 @@ async def test_g3_full_auto_journey_tx_reaches_engine(rig):
     # رسالة السقف الحرفية (لا مجرد "10000" — مثال رقم العملية يحويها عرضاً)
     assert not any("الحد الأقصى للشحن" in t for t in texts), (
         f"رسالة سقف 10000$ ظهرت في رحلة سليمة (بلاغ المالك): {texts}")
-    assert any("تم تأكيد إيداعك تلقائياً" in t for t in texts), texts
+    # [V19/PHASE_5/D-9 — تحديث التوقع بإسناد، لا تمرير فشل]: الإيصال
+    # الموحد الجديد («تم اعتماد إيداعك فوراً» + المضاف + الرصيد + العملية)
+    # بدل الرسالة القديمة «تم تأكيد إيداعك تلقائياً» — قالب الخطة (د).
+    assert any("تم اعتماد إيداعك فوراً" in t for t in texts), texts
 
 
 # ── G4: رقم عملية أُرسل مكان المبلغ → إرشاد لا رسالة سقف ───────────────────
@@ -312,40 +311,10 @@ async def test_g4_tx_number_as_amount_gets_guidance(rig):
 
 # ── G5: الرحلة الكريبتو — شبكة ثم مبلغ ثم بطاقة عنوان ──────────────────────
 
-async def test_g5_crypto_journey_network_amount_address(rig):
-    rig.monkeypatch.setattr(
-        "services.settings_service.SettingsService.is_tsa_crypto_kv_enabled",
-        staticmethod(AsyncMock(return_value=True)), raising=True)
-    from monitoring import tsa_webhook
-    rig.monkeypatch.setattr(
-        tsa_webhook, "is_tsa_crypto_webhook_enabled",
-        AsyncMock(return_value=True), raising=True)
-
-    class _FakeTsaClient:
-        async def create_crypto_white_label(self, amount, **kw):
-            return {"track_id": "TRK1",
-                    "crypto_address": "0xPayAddr111111111111111111111111",
-                    "pay_amount": str(amount)}
-
-    from database import manager as dbm
-    rig.monkeypatch.setattr(dbm.db_manager, "mark_crypto_fields",
-                            AsyncMock(return_value=True))
-    # الرقعة على مساحة أسماء deposit_crypto (استورد get_tsa_client مباشرة
-    # عند تحميل الوحدة — رقعة services.tsa_client لا تصله بعد الاستيراد)
-    from modules.wallet.handlers import deposit_crypto as dc_mod
-    rig.monkeypatch.setattr(dc_mod, "get_tsa_client",
-                            lambda: _FakeTsaClient())
-
-    await press(rig, "wallet:deposit", 1)
-    await press(rig, "dep_method:4", 2)      # USDT
-    texts = rig.bot.texts()
-    assert any("USDT" in t for t in texts), f"شاشة الشبكات غائبة: {texts}"
-    await press(rig, "tsa_net:BEP20", 3)
-    await say(rig, "10", 4)
-    texts = rig.bot.texts()
-    assert any("0xPayAddr111111111111111111111111" in t for t in texts), (
-        f"بطاقة العنوان لم تُعرض: {texts}")
-
+# [V18 / PHASE_4 / D-7] حارس G5 (رحلة الكريبتو white-label: شبكة → مبلغ
+# → عنوان مؤقت) حُذف مع الميزة — الرحلة الجديدة (TXID) مخفية على TSA
+# (قدرة فارغة — حارس د-5 في tests/payments/test_crypto_txid_journey.py
+# يبرهن التوجيه اليدوي) وبرهانها الكامل عبر الفيك هناك (D-22).
 
 # ── G6: نص في خطوة الإيصال → تلميح لا تجاهل ────────────────────────────────
 

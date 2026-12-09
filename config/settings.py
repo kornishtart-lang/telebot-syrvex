@@ -78,6 +78,18 @@ if not DATABASE_URL:
     DATABASE_URL = f"sqlite+aiosqlite:///{BASE_DIR}/store_v2.db"
     print(f"⚠️ تحذير: يتم استخدام SQLite كحل بديل في المسار: {DATABASE_URL}")
 
+# [TH-3-FIX / V16-SURGICAL] الإنتاج يرفض SQLite حتى لو جاء DATABASE_URL
+# صريحاً بصيغة sqlite (بقايا .env لجلسات تشخيص/خطأ إعداد): كل عقود التزامن
+# المالي (FOR UPDATE + advisory locks) لا تعمل على SQLite — الصمت هنا كان
+# يفعّل فقد التحديثات وانفصال الدفاتر والسباقات (براهين A/B/F). fail-closed
+# حرفياً: لا إقلاع مالي على محرك بلا أقفال.
+if IS_PRODUCTION and "sqlite" in str(DATABASE_URL).lower():
+    raise RuntimeError(
+        "خطأ فادح: DATABASE_URL يشير إلى SQLite في وضع الإنتاج — عقود التزامن "
+        "المالي (FOR UPDATE/advisory locks) لا تعمل عليه. اضبط DATABASE_URL "
+        "على PostgreSQL (postgresql+asyncpg://...) قبل الإقلاع."
+    )
+
 # --- إعدادات Redis ---
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 REDIS_PORT = os.getenv("REDIS_PORT", "6379")
@@ -173,6 +185,27 @@ if not SMMPRO_API_KEY:
 # URL + المفتاح) يحوّل الميزة لأي لوحة SMM متوافقة مع API v2 (خطة §2.2-9).
 SMMPRO_BASE_URL = os.getenv("SMMPRO_BASE_URL", "")
 
+# ── [V18 / PHASE_2] مزوّد الدفع المحايد (طبقة services/payments) ───────────
+# O-3/D-5: المزوّد النشط يُختار KV أولاً (payment_provider من لوحة الأدمن)
+# ثم env (الافتراضي tsa). في V18: tsa وحده منفَّذ — apisyria سقالة
+# تهيئة ترفع فشل إقلاع صريحاً إن ضُبطت (D-21 — runbook التفعيل مستقبلاً:
+# docs/runbooks/apisyria-activation.md).
+PAYMENT_PROVIDER = os.getenv("PAYMENT_PROVIDER", "tsa").strip().lower()
+# [V18] عنوان بوابة TSA — كان معاملاً افتراضياً مدفوناً في tsa_client (قيمته
+# الافتراضية نفسها — صفر تغيير سلوك)؛ الآن env ظاهر قابل للضبط.
+TSA_BASE_URL = os.getenv("TSA_BASE_URL", "https://tsa-api.com/api/v1").strip()
+# مهلة HTTP الموحدة لنداءات المزوّد (الطبقة المحايدة — يوم التفعيل؛ عميل TSA
+# القائم يحتفظ بمهلة V16 المُجرَّبة 30ث داخل tsa_client كعرف انحدار).
+try:
+    PAYMENT_HTTP_TIMEOUT_SECONDS = float(
+        os.getenv("PAYMENT_HTTP_TIMEOUT_SECONDS", "20"))
+except ValueError:
+    PAYMENT_HTTP_TIMEOUT_SECONDS = 20.0
+# ── [تفعيل API SYRIA المستقبلي — معطلة الآن ولا أي تأثير لها (D-21)] ──────
+APISYRIA_API_KEY = os.getenv("APISYRIA_API_KEY", "")
+APISYRIA_BASE_URL = os.getenv(
+    "APISYRIA_BASE_URL", "https://apisyria.com/api/v1").strip()
+
 # ── [PLAN_TSA v2.0 / PHASE_15 — 15-أ-7] بوابة الدفع TSA (tsa-api.com) ──────
 # المرجع الحاكم لسلوك TSA: docs/api/TSA_API_AGENT_SPEC.md؛ والمرجع الحاكم
 # للدمج: PLAN_TSA_PAYMENTS v2.0. لا SDK لـ TSA على الإطلاق (لا شيء على
@@ -201,25 +234,11 @@ TSA_SHAM_ADDRESS = os.getenv("TSA_SHAM_ADDRESS", "")
 # رقم سيريتيل كاش لاستقبال إيداعات المتجر (حساب مخصص وفق شروط TSA).
 TSA_SYRIATEL_GSM = os.getenv("TSA_SYRIATEL_GSM", "")
 
-# ── [PLAN_TSA v2.0 / PHASE_16 — 16-3] بوابة الكريبتو (white-label + webhook)
-# مفتاح منفصل تماماً عن مفتاح المحافظ المحلية (D2): هيدر merchant_api_key
-# على https://tsa-api.com — يُنشأ من صفحة «API تاجر» في لوحة TSA (لا «إدارة
-# API»). الكريبتو يتطلب webhook عاماً (D11): بلا TSA_CRYPTO_ENABLED + KV
-# tsa_crypto_enabled + مفتاح merchant = الميزة لا تقلع أصلاً (fail-closed).
-# ضبط رابط الـ webhook في لوحة TSA: https://pay.<نطاقك>/webhook/tsa-crypto
-# خلف reverse proxy بـ TLS (OD-7 · VULN-6.13: HEALTH_HOST وراء proxy فقط).
-TSA_CRYPTO_ENABLED = (
-    os.getenv("TSA_CRYPTO_ENABLED", "false").strip().lower()
-    in ("true", "1", "t", "yes")
-)
-TSA_MERCHANT_API_KEY = os.getenv("TSA_MERCHANT_API_KEY", "")
-if not TSA_MERCHANT_API_KEY:
-    import logging as _logging
-    _logging.getLogger(__name__).warning(
-        "[PHASE_16] TSA_MERCHANT_API_KEY غير مضبوط في env — إيداعات USDT "
-        "الكريبتو تعطَّل كلياً ما لم يُخزَّن المفتاح مشفراً في DB (مفتاح "
-        "tsa_merchant_api_key) أو في env (عقد هيدرين منفصلين — D2)."
-    )
+# ── [V18 / PHASE_4 / D-7] بوابة الكريبتو white-label حُذفت كاملة — متغيرات
+# التفعيل والمفتاح الثاني وعنوان الويبهوك العام ومفتاح KV الخاص بها كلها
+# ميتة (لا قارئ لها — التوثيق الكامل في STATE.md وADR-0027) — الكريبتو في V18
+# رحلة TXID سحبَ (find_usdt_tx) لدى مزوّد يملك القدرة (apisyria يوم
+# تفعيلها — لا HTTPS عام ولا reverse proxy أصلاً).
 
 
 # --- إعدادات التنبيهات والسجلات ---

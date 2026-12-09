@@ -282,32 +282,27 @@ class SettingsService:
 
     @staticmethod
     async def is_tsa_local_key_available() -> bool:
-        """[V12] مفتاح المحافظ المحلية متاح؟ **DB المشفرة أولاً** ثم env —
-        المقياس الموحّد الذي تستهلكه جاهزية الرحلة (deposit_readiness)
-        وشاشة المفاتيح معاً (قبلها كانت النسخة في admin_tsa تُقرأ حصراً
-        عند رسم اللوحة فتفوت الجاهزية). قيمة DB غير قابلة لفك التشفير
-        تُعد غائبة (لا يُصدَق مفتاح تالف)."""
-        from utils.security import DecryptionError, decrypt_value
-        from services.tsa_client import SETTINGS_KEY_TSA_API_KEY
-        try:
-            enc = await SettingsService.get_setting(SETTINGS_KEY_TSA_API_KEY)
-            if enc and str(enc).strip():
-                try:
-                    if decrypt_value(str(enc)):
-                        return True
-                except DecryptionError:
-                    pass
-        except Exception:
-            pass
-        return bool(SettingsService._env_str("TSA_API_KEY"))
+        """[V12] مفتاح المحافظ المحلية متاح؟ (المقياس الموحّد الذي تستهلكه
+        جاهزية الرحلة وشاشة المفاتيح) · [V18/PHASE_7/D-19] القراءة الموحدة
+        المشتركة ``tsa_credentials.read_active_api_key`` — الجديد
+        payment_api_key_tsa بسقوط توافقي للقديم tsa_api_key ثم env."""
+        from services.tsa_credentials import read_active_api_key
+        return bool(await read_active_api_key())
 
     @staticmethod
-    async def is_tsa_merchant_key_available() -> bool:
-        """[V12] مفتاح بوابة الكريبتو متاح؟ DB المشفرة أولاً ثم env."""
+    async def is_payment_key_available(provider_name: str) -> bool:
+        """[V18/PHASE_7/D-6/D-19] مفتاح مزوّد الدفع متاح؟ **محايد باسم
+        المزوّد**: tsa يفوّض للمقياس القائم (is_tsa_local_key_available —
+        الجديد ثم القديم ثم env) وغيره ``payment_api_key_{provider}`` (DB
+        مشفرة) ثم env ``{PROVIDER}_API_KEY`` — المقياس الواحد لجاهزية
+        الرحلات على أي مزوّد (عقد V12 محفوظ — ز-4)."""
+        name = str(provider_name or "").strip().lower() or "tsa"
+        if name == "tsa":
+            return await SettingsService.is_tsa_local_key_available()
         from utils.security import DecryptionError, decrypt_value
-        from services.tsa_client import SETTINGS_KEY_TSA_MERCHANT_API_KEY
         try:
-            enc = await SettingsService.get_setting(SETTINGS_KEY_TSA_MERCHANT_API_KEY)
+            enc = await SettingsService.get_setting(
+                f"payment_api_key_{name}")
             if enc and str(enc).strip():
                 try:
                     if decrypt_value(str(enc)):
@@ -316,12 +311,12 @@ class SettingsService:
                     pass
         except Exception:
             pass
-        return bool(SettingsService._env_str("TSA_MERCHANT_API_KEY"))
+        return bool(SettingsService._env_str(f"{name.upper()}_API_KEY"))
 
     @staticmethod
     def _env_str(name: str) -> str:
         """[V12] قيمة env بأمان: attr config.settings أولاً (اختبارات ترقع
-        الوحدة) ثم os.getenv حيّاً (نمط _cfg_str في admin_tsa — نفس العقد)."""
+        الوحدة) ثم os.getenv حيّاً (نمط _cfg_str في admin_pay — نفس العقد)."""
         try:
             from config import settings as _cfg
             value = getattr(_cfg, name, "")
@@ -350,13 +345,46 @@ class SettingsService:
         return await SettingsService._kv_flag("tsa_auto_paused")
 
     @staticmethod
-    async def get_tsa_tx_recency_hours() -> int:
-        """نافذة حداثة رقم العملية بالساعات (D14 — افتراضي 24)."""
-        val = await SettingsService.get_setting("tsa_tx_recency_hours", "24")
+    async def get_tx_recency_hours() -> int:
+        """نافذة حداثة رقم العملية بالساعات (D14 — افتراضي 24) — محايدة
+        المزوّد [V18/PHASE_4]."""
+        val = await SettingsService.get_setting("tx_recency_hours", "24")
         try:
             return max(1, int(val))
         except (ValueError, TypeError):
             return 24
+
+    # [V18/PHASE_4] محايد: القيمة القديمة tsa_tx_recency_hours تُقرأ أولاً
+    # (توافق خلفي R13 لمن ضبطها من اللوحة سابقاً).
+    @staticmethod
+    async def get_tsa_tx_recency_hours() -> int:
+        """توافق خلفي — يقرأ tsa_tx_recency_hours القديم إن ضُبط ثم المحايد."""
+        legacy = await SettingsService.get_setting("tsa_tx_recency_hours", None)
+        if legacy is not None and str(legacy).strip():
+            try:
+                return max(1, int(legacy))
+            except (ValueError, TypeError):
+                pass
+        return await SettingsService.get_tx_recency_hours()
+
+    # [V18/PHASE_4] عناوين محافظ USDT الثابتة (KV يضبطها الأدمن يدوياً —
+    # من list_accounts لدى المزوّد صاحب القدرة · §4.2)
+    @staticmethod
+    async def get_payment_usdt_address(network: str) -> str:
+        """عنوان محفظة USDT المرتبطة للشبكة (فارغ = غير مضبوط → الرحلة
+        غير جاهزة — عقد صدق V12)."""
+        key = f"payment_usdt_address_{str(network).strip().upper()}"
+        val = await SettingsService.get_setting(key, "")
+        return str(val or "").strip()
+
+    # [V18/PHASE_4 / D-8] وضع الظل للكريبتو TXID — مفعّل افتراضياً
+    @staticmethod
+    async def is_payment_crypto_shadow() -> bool:
+        """D-8: أول عمليات إيداع USDT-TXID تُسجَّل ولا تُقيَّد رصيداً حتى
+        اعتماد أدمن من طابور الإيداعات (افتراضي true — يعالج من يومها
+        الأول ملاحظة تدقيق ما بعد V16: «الكريبتو يتجاوز وضع الظل»)."""
+        val = await SettingsService.get_setting("payment_crypto_shadow", "true")
+        return str(val).strip().lower() in ("true", "1", "yes")
 
     @staticmethod
     async def get_tsa_max_auto_cents() -> int:
@@ -369,46 +397,37 @@ class SettingsService:
 
     @staticmethod
     async def is_tsa_shadow_mode() -> bool:
-        """وضع الظل (D9 — افتراضي **true**: التحقق يعمل بلا قيد آلي)."""
-        val = await SettingsService.get_setting("tsa_shadow_mode", "true")
+        """وضع الظل (D9 — [V18.1/F2-1 — قرار F-O6] الافتراضي **false**:
+        النشر الجديد يبدأ بلا ظل — الإيداع المتحقق يقيَّد فوراً؛ القيم
+        المخزنة سلفاً لا تُمس (من قلّب الظل بيده تبقى قيمته محترمة)."""
+        val = await SettingsService.get_setting("tsa_shadow_mode", "false")
         return str(val).strip().lower() in ("true", "1", "yes")
 
-    # ── [PHASE_16] الكريبتو (D11/D17) ─────────────────────────────────────────
-
     @staticmethod
-    async def is_tsa_crypto_kv_enabled() -> bool:
-        """علم KV للكريبتو (D11: env **و** KV **و** مفتاح merchant — الثلاثة معاً)."""
-        return await SettingsService._kv_flag("tsa_crypto_enabled")
+    async def get_tsa_min_auto_cents() -> int:
+        """[V15-MIN-AUTO — طلب المالك 2026-12-06] الحد الأدنى **للإيداع
+        التلقائي حصراً** (سريتيل/شام TSA) بالسنتات — منفصل عن ``min_deposit``
+        اليدوي الذي لا يُمسّ (طلب صريح: «اليدوي ممتاز لا تلمسه»).
 
-    @staticmethod
-    async def get_tsa_crypto_lifetime_minutes() -> int:
-        """صلاحية عنوان الكريبتو بالدقائق — تُقص في 15..2880 (D17، افتراضي 60)."""
-        val = await SettingsService.get_setting("tsa_crypto_lifetime_minutes", "60")
+        الافتراضي 10 سنتات ($0.10) ليتمكّن المشغّل من اختبار الرحلة بنفسه
+        بمبالغ صغيرة حقيقية (طلب: «قبول 0.1$ لأتمكن من تجربة السريتيل كاش
+        بنفسي») — يُقص في 10..1_000_000 (‏$0.10..$10,000) كنطاق سليم."""
+        val = await SettingsService.get_setting("tsa_min_auto_cents", "10")
         try:
-            minutes = int(val)
+            cents = int(val)
         except (ValueError, TypeError):
-            minutes = 60
-        clamped = min(2880, max(15, minutes))
-        if clamped != minutes:
+            cents = 10
+        clamped = min(1_000_000, max(10, cents))
+        if clamped != cents:
             logger.warning(
-                "tsa_crypto_lifetime_minutes=%s خارج المدى 15..2880 — قُص إلى %s",
-                minutes, clamped)
+                "tsa_min_auto_cents=%s خارج المدى 10..1000000 — قُص إلى %s",
+                cents, clamped)
         return clamped
 
-    @staticmethod
-    async def get_tsa_crypto_underpaid_coverage() -> int:
-        """تغطية الدفعة الناقصة % — تُقص في 0..60 (D17، افتراضي 2)."""
-        val = await SettingsService.get_setting("tsa_crypto_underpaid_coverage", "2")
-        try:
-            coverage = int(val)
-        except (ValueError, TypeError):
-            coverage = 2
-        clamped = min(60, max(0, coverage))
-        if clamped != coverage:
-            logger.warning(
-                "tsa_crypto_underpaid_coverage=%s خارج المدى 0..60 — قُص إلى %s",
-                coverage, clamped)
-        return clamped
+    # [V18 / PHASE_4 / D-7] قسم الكريبتو white-label (KV tsa_crypto_enabled
+    # · tsa_crypto_lifetime_minutes · tsa_crypto_underpaid_coverage ·
+    # tsa_merchant_api_key) حُذف كاملاً — قيم KV ميتة تُنظَّف عند النشر
+    # (O-2: قاعدة تُعاد من الصفر).
 
     @staticmethod
     async def get_tsa_balance_alert_usd() -> int:
@@ -418,45 +437,5 @@ class SettingsService:
             return max(1, int(val))
         except (ValueError, TypeError):
             return 150
-
-    # ── [PHASE_18] السحب (ADR-0025) ──────────────────────────────────────────
-
-    @staticmethod
-    async def is_payout_enabled() -> bool:
-        """تفعيل السحب (افتراضي false — بوابة G-W تشغيلية)."""
-        return await SettingsService._kv_flag("payout_enabled")
-
-    @staticmethod
-    async def get_payout_min_cents() -> int:
-        """الحد الأدنى للسحب بالسنتات (E7 — افتراضي 500)."""
-        val = await SettingsService.get_setting("payout_min_cents", "500")
-        try:
-            return max(1, int(val))
-        except (ValueError, TypeError):
-            return 500
-
-    @staticmethod
-    async def get_payout_daily_limit_cents() -> int:
-        """الحد اليومي للسحب بالسنتات لكل مستخدم (E7 — افتراضي 100000)."""
-        val = await SettingsService.get_setting("payout_daily_limit_cents", "100000")
-        try:
-            return max(1, int(val))
-        except (ValueError, TypeError):
-            return 100000
-
-    @staticmethod
-    async def get_payout_cooldown_hours() -> int:
-        """تبريد بين آخر إيداع مكتمل وأول سحب بالساعات (E6 — افتراضي 24)."""
-        val = await SettingsService.get_setting("payout_cooldown_hours", "24")
-        try:
-            return max(0, int(val))
-        except (ValueError, TypeError):
-            return 24
-
-    @staticmethod
-    async def get_payout_manual_approve_until() -> str:
-        """نافذة الموافقة اليدوية الإلزامية (E8/OD-19 — timestamp نصي أو فارغ)."""
-        val = await SettingsService.get_setting("payout_manual_approve_until", "")
-        return str(val).strip() if val else ""
 
 settings_service = SettingsService()

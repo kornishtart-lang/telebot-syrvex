@@ -175,11 +175,11 @@ def make_admin():
 
 async def test_7_master_toggle_button_flips_kv_and_audits(monkeypatch):
     """زر 🤖 يقلب KV tsa_auto_deposit_enabled + AuditLog — بلا env/إقلاع."""
-    from modules.admin.handlers import admin_tsa_setup
+    from modules.admin.handlers import admin_pay_setup
     values = {"tsa_auto_deposit_enabled": "false"}
     await set_kv(monkeypatch, values)
     cb = FakeCb("tsaadm:toggle_master")
-    await admin_tsa_setup.tsa_toggle_master(
+    await admin_pay_setup.tsa_toggle_master(
         cb, None, make_admin(), None)
     assert values["tsa_auto_deposit_enabled"] == "true"
     from database.manager import db_manager
@@ -194,11 +194,11 @@ async def test_7_master_toggle_button_flips_kv_and_audits(monkeypatch):
 
 async def test_8_provider_screen_shows_destination_and_setup_button(monkeypatch):
     """شاشة المزوّد تعرض الوجهة الحالية + زر ⚙️ الضبط + زر رجوع."""
-    from modules.admin.handlers import admin_tsa_setup
+    from modules.admin.handlers import admin_pay_setup
     from utils.callback_factories import TsaAdminCallback
     await set_kv(monkeypatch, {"tsa_syriatel_gsm": "0992601782"})
     cb = FakeCb("tsaadm:provider:syriatel")
-    await admin_tsa_setup.tsa_provider_screen(
+    await admin_pay_setup.tsa_provider_screen(
         cb, TsaAdminCallback(action="provider", value="syriatel"),
         make_admin(), None)
     text = cb.message.edit_text.await_args.args[0]
@@ -212,7 +212,7 @@ async def test_8_provider_screen_shows_destination_and_setup_button(monkeypatch)
 
 async def test_9_setup_gsm_validation_and_save(monkeypatch):
     """FSM الضبط: رقم خاطئ يُرفض؛ رقم صحيح يُحفظ في KV + تحيّة الإكمال."""
-    from modules.admin.handlers import admin_tsa_setup
+    from modules.admin.handlers import admin_pay_setup
     values = {}
     await set_kv(monkeypatch, values)
 
@@ -239,16 +239,16 @@ async def test_9_setup_gsm_validation_and_save(monkeypatch):
 
     # رقم غير صالح → رفض ورفض حفظ
     bad = Msg("12345")
-    await admin_tsa_setup.tsa_setup_save(
-        bad, State(admin_tsa_setup.TsaSetupState.waiting_syriatel_gsm),
+    await admin_pay_setup.tsa_setup_save(
+        bad, State(admin_pay_setup.TsaSetupState.waiting_syriatel_gsm),
         make_admin())
     assert "tsa_syriatel_gsm" not in values
     assert bad.answer.await_count == 1
 
     # رقم صحيح → KV يُحفظ؛ [V8] يُطلب بعده كود العرض (خطوة 2 — الخصوصية)
     good = Msg("0992601782")
-    await admin_tsa_setup.tsa_setup_save(
-        good, State(admin_tsa_setup.TsaSetupState.waiting_syriatel_gsm),
+    await admin_pay_setup.tsa_setup_save(
+        good, State(admin_pay_setup.TsaSetupState.waiting_syriatel_gsm),
         make_admin())
     assert values["tsa_syriatel_gsm"] == "0992601782"
     # probe فشل (لا مفتاح) → رسالة «حُفظ» لا استثناء + طلب الكود يليها
@@ -260,8 +260,16 @@ async def test_9_setup_gsm_validation_and_save(monkeypatch):
 # ── 4: الشارة والتوجيه من مقياس واحد (إصلاح الاختلاط) ──────────────────────
 
 async def test_10_badge_only_for_auto_ready_methods(monkeypatch):
-    """شارة ⚡ للطرق الجاهزة حصراً — طريقة ذات كود غير مضبوطة = بلا شارة."""
-    from utils.keyboards import get_deposit_methods_keyboard
+    """شارة ⚡ للطرق الجاهزة حصراً — طريقة ذات كود غير مضبوطة = بلا شارة.
+
+    [V20-P1/O-4/D-4 — تحديث التوقع بإسناد المالك O-4 (العناوين نصية)،
+    لا تمرير فشل]: الترويستان صارتا نصاً في رسالة الشاشة
+    (deposit_methods_screen_text) — الأزرار طرق حصراً (بلاغ الميدان C1:
+    زر الترويسة كان يبدو زر طريقة قابلاً للنقر بلا فعل noop). الشارة ⚡
+    تعود على **زر** الطريقة الجاهزة حقيقةً (auto_ready_ids) — غير
+    الجاهزة واليدوية بلا شارة (يدوي صريح F-5)."""
+    from utils.keyboards import (deposit_methods_screen_text,
+                                 get_deposit_methods_keyboard)
 
     class M:
         def __init__(self, mid, name, code):
@@ -273,35 +281,62 @@ async def test_10_badge_only_for_auto_ready_methods(monkeypatch):
     kb = get_deposit_methods_keyboard(methods, "ar",
                                       auto_ready_ids={1})
     texts = [b.text for row in kb.inline_keyboard for b in row]
-    assert any("سيريتيل كاش ⚡" == t for t in texts)   # الجاهزة بشارة
-    assert any(t == "شام كاش" for t in texts)          # غير الجاهزة بلا شارة
-    assert any(t == "حوالة يدوية" for t in texts)       # اليدوية كما هي
+    cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+    # الأزرار = الطرق + الرجوع حصراً — صفر أزرار ترويسة noop (C1)
+    assert "dep_method_group_none" not in cbs
+    assert not any("دفع فوري تلقائي" in t for t in texts)   # لا ترويسة زراً
+    assert not any("دفع يدوي" in t for t in texts)
+    # الشارة على زر الجاهز حقيقةً فقط (O-4) — الجاهز أولاً (O-8)
+    assert "سيريتيل كاش ⚡" in texts
+    assert texts.index("سيريتيل كاش ⚡") == 0
+    assert "dep_method:1" in cbs
+    # غير الجاهزة + اليدوية بلا شارة
+    assert "شام كاش" in texts and "شام كاش ⚡" not in texts
+    assert "حوالة يدوية" in texts
+    assert not any(t.endswith("⚡") for t in texts
+                   if t != "سيريتيل كاش ⚡")
+    # الترويستان نصاً في شاشة القائمة (نفس التقسيم — مصدر واحد)
+    screen = deposit_methods_screen_text(methods, {1}, "ar")
+    assert "دفع فوري تلقائي" in screen and "دفع يدوي" in screen
+    assert screen.index("دفع فوري تلقائي") < screen.index("دفع يدوي")
+    assert "الأزرار بشارة" in screen                    # الدليل مطابق (O-4)
 
 
 async def test_11_balances_screen_has_back_and_cards(monkeypatch):
-    """شاشة الأرصدة: بطاقات لكل مزوّد + زر رجوع (كانت بلا كيبورد إطلاقاً)."""
-    from modules.admin.handlers import admin_tsa_queues
+    """شاشة الأرصدة: بطاقات لكل مزوّد + زر رجوع (كانت بلا كيبورد إطلاقاً).
+
+    [V18/PHASE_7/ز-3] القراءة عبر الواجهة حصراً (get_payment_provider) —
+    الرقع على مالك الشيفرة الفعلي (admin_pay_balances) بمزوّد فيك بنفس
+    عقد الواجهة؛ التوقعات الحرفية (وجهة/رصيد/بطاقات/رجوع) كما هي."""
+    # [V15-SPLIT] شاشة الأرصدة انتقلت حرفياً إلى admin_pay_balances —
+    # الرقع على مالك الشيفرة الفعلي (facade queues يعيد التصدير فقط).
+    from decimal import Decimal
+
+    from modules.admin.handlers import admin_pay_balances
+    from modules.admin.handlers import admin_pay_queues
+    from services.payments.base import AccountBalance
     from utils.callback_factories import TsaAdminCallback
     await set_kv(monkeypatch, {"tsa_syriatel_gsm": "0992601782"})
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"data": {"balance": "482500"}})
+    class _FakeProv:
+        name = "tsa"
+        balances_errors: dict = {}
 
-    orig = admin_tsa_queues.get_tsa_client
+        async def balances(self):
+            return [AccountBalance(
+                account="syriatel", currency="SYP",
+                balance=Decimal("482500"))]
 
-    def _fake():
-        from services.tsa_client import TsaClient
-        return TsaClient(api_key="k", transport=httpx.MockTransport(handler))
+    async def _fake_get():
+        return _FakeProv()
 
-    admin_tsa_queues.get_tsa_client = _fake
-    try:
-        cb = FakeCb("tsaadm:balances")
-        await admin_tsa_queues.tsa_balances(
-            cb, TsaAdminCallback(action="balances"), make_admin())
-    finally:
-        admin_tsa_queues.get_tsa_client = orig
-        import services.tsa_client as _tc
-        await _tc.close_tsa_client()
+    monkeypatch.setattr(admin_pay_balances, "get_payment_provider",
+                        _fake_get)
+    monkeypatch.setattr(admin_pay_balances, "reset_provider_cache",
+                        lambda: None)
+    cb = FakeCb("tsaadm:balances")
+    await admin_pay_queues.tsa_balances(
+        cb, TsaAdminCallback(action="balances"), make_admin())
     text = cb.message.edit_text.await_args.args[0]
     markup = cb.message.edit_text.await_args.kwargs.get("reply_markup")
     assert markup is not None, "شاشة الأرصدة بلا كيبورد (المشغّل عالق)"
@@ -348,6 +383,11 @@ async def test_12_deposit_step2_routes_to_auto_from_panel_kv(monkeypatch):
     class State:
         data = {}
 
+        # [V20-P2/D-2 — تحديث العدة بإسناد تثبيت البطاقة]: show_auto_intro
+        # يقرأ بيانات FSM (get_data) للثنائي المخزَّن — نفس عقد FSMContext.
+        async def get_data(self):
+            return dict(self.data)
+
         async def update_data(self, **kw):
             self.data.update(kw)
 
@@ -375,7 +415,7 @@ async def test_13_my_deposits_back_button_goes_to_wallet(monkeypatch):
 async def test_14_queue_reason_friendly(monkeypatch):
     """طابور التحقق يعرض سبباً مفهوماً بدل TSAV|over_cap الخام."""
     from database.manager import db_manager
-    from modules.admin.handlers import admin_tsa_queues as q
+    from modules.admin.handlers import admin_pay_queues as q
     from utils.callback_factories import TsaAdminCallback
     from database.models import PendingDeposit, DepositStatus  # noqa: F401
 

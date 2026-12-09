@@ -281,6 +281,17 @@ ADMIN_REPORT_CHANNEL_ID=-1001234567890
 # التحقق من الصحة يحدث عند بدء التشغيل (config/settings.py + scripts/verify_encryption_key.py).
 ENCRYPTION_KEY=<paste your generated 44-char key here>
 
+# === مزوّد الدفع (V18 — ADR-0027) ===
+# TSA هو المزوّد النشط — لا يحتاج شيئاً إضافياً هنا: المفتاح ورمز PIN
+# التحويلات يُدخلان من لوحة الأدمن داخل البوت (يُخزَّنان مشفّرَين في DB).
+# القيم التالية احتياطية فقط (KV المشفرة تسبقها):
+PAYMENT_PROVIDER=tsa
+TSA_BASE_URL=https://tsa-api.com/api/v1
+TSA_API_KEY=
+TSA_AUTO_DEPOSIT_ENABLED=n
+# [V18] متغيرات white-label القديمة (TSA_MERCHANT_API_KEY ·
+# TSA_CRYPTO_WEBHOOK_PUBLIC_URL · TSA_CRYPTO_ENABLED) حُذفت نهائياً.
+
 # === Webhook (اتركه فارغاً لاستخدام long-polling) ===
 WEBHOOK_HOST=
 WEBHOOK_PATH=/webhook
@@ -296,6 +307,27 @@ GRAFANA_PASSWORD=Choose_a_strong_grafana_password
 ```bash
 chmod 600 .env    # فقط المالك يستطيع القراءة
 ```
+
+### 4.5 مزوّد الدفع بعد أول إقلاع (V18)
+
+**TSA نشط من يوم النشر ولا يحتاج شيئاً إضافياً**: بعد إقلاع البوت افتح
+لوحة الأدمن ← 💳 الدفع التلقائي ثم بالترتيب:
+
+1. 🔑 مفتاح مزوّد الدفع — ألصق مفتاح TSA (من صفحة «إدارة API» في لوحة
+   tsa-api.com) — يُفحص حياً قبل الحفظ ويُخزَّن مشفراً؛ فشل الفحص يعيد
+   المفتاح القديم فوراً.
+2. 🔢 PIN التحويلات — رمز تحويلات TSA (إلزامي لرحلة شحن الرصيد: بلا PIN
+   زر الشحن يعرض «الخدمة غير مهيأة» ولا تبدأ رحلة أبداً).
+3. 📍 الوجهات — عنوان شام كاش ورقم سيريتيل + كود العرض (والفئة تُفعّل
+   من شاشة المزوّد نفسها).
+
+**API SYRIA مهيّأة وغير منفّذة** (زرها «قادم — غير منفَّذ» في شاشة 🔀
+مزوّد الدفع — اختيارها معلوماتي فقط): يوم تفعيلها المستقبلي موثق خطوة
+بخطوة في `docs/runbooks/apisyria-activation.md` — يومها لا يُلمس أي ملف
+خارج `services/payments/providers/apisyria.py` والاختبارات.
+
+**السحب حُذف نهائياً** (ADR-0026): لا مسار مال صادر من البوت سوى الشحن،
+والسحب الخارجي يدار من لوحة المزوّد مباشرة.
 
 ---
 
@@ -344,11 +376,21 @@ bash ops/db/db_setup.sh
 كل ملف داخل معاملة واحدة ومتحقق منه بـ sha256) ← `migrate.py verify` كبوابة
 انحراف (يجب أن يخرج بـ 0).
 
+**القاعدة الواحدة [V18.1/F7-4 — خطة إصلاحات التجربة الميدانية]:**
+
+| الحالة | الأمر الحصري |
+|---|---|
+| تثبيت جديد | `bash ops/db/db_setup.sh` **حصراً** — هو الذي يمرر أعلام 0004 (`--confirm-drop-legacy --force --yes`) |
+| قاعدة قائمة مُرقّاة | `python3 ops/db/migrate.py status` ثم `python3 ops/db/migrate.py up` |
+| أي رفض (0004 معلق / TAMPER / انحراف) | `python3 ops/db/migrate.py preflight` — يطبع التقرير الواحد: الأعلام المطلوبة حرفياً + الأمر الكامل الجاهز للنسخ + حالة الـ checksum + حالة verify |
+| تعديل ملف ترحيل **مطبَّق** عمداً (نمط HOTFIX-BOOT-MIGRATIONS) | `python3 ops/db/migrate.py rebaseline <version> --i-verified-the-file` ثم `up` |
+
 **التحقق اللاحق في أي وقت:**
 
 ```bash
-python3 ops/db/migrate.py status   # جدول: applied/pending + حالة الـ checksum
-python3 ops/db/migrate.py verify   # بوابة الانحراف: 0 = نظيف، 1 = انحراف
+python3 ops/db/migrate.py status      # جدول: applied/pending + حالة الـ checksum
+python3 ops/db/migrate.py verify      # بوابة الانحراف: 0 = نظيف، 1 = انحراف
+python3 ops/db/migrate.py preflight   # [V18.1] التقرير الواحد الجاهز للنسخ
 ```
 
 **قاعدة إنتاج قائمة (مُرقّاة من v1.x/v2.x — لا تُستخدم مع تثبيت جديد):**

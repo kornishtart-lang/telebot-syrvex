@@ -3,7 +3,7 @@
 
 فُصلت من modules/wallet/handlers/wallet.py (خطوة سلامة النقل الحرفي 15-ج-1)
 لتجنب الاستيراد الدائري بين wallet.py (Facade) والمعالجات المنتقلة
-(deposit_manual/deposit_auto/deposit_crypto/withdraw_user) — wallet.py يعيد
+(deposit_manual/deposit_auto/deposit_crypto) — wallet.py يعيد
 تصديرها حرفياً (عرف ADR-0003: كل مستورد قائم يعمل بلا أي تغيير).
 
 [15-ج-3 / D4-map] ``DepositState.waiting_for_tx_id`` هي الحالة الجديدة لرقم
@@ -27,10 +27,6 @@ class DepositState(StatesGroup):
 # [BLUEPRINT-FIX-2.1] حالة FSM للأدمن عند إدخال المبلغ المخصص
 class AdminDepositApprovalState(StatesGroup):
     waiting_for_custom_amount = State()
-
-
-# [PLAN_TSA v2.0 / PHASE_18 — 18-و] رحلة سحب المستخدم (FSM كامل في الملف)
-class WithdrawState(StatesGroup):
-    waiting_for_amount = State()
-    waiting_for_destination = State()
-    waiting_for_confirm = State()
+    # [V19/PHASE_1/D-1] إدخال رقم العملية قبل اعتماد صف TSA — يُطلب من
+    # الإيصال فيُسجّل external_tx_id فيبصر فحص الازدواج المسار الإداري.
+    waiting_for_tx_number = State()

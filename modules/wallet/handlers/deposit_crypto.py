@@ -1,39 +1,47 @@
-"""modules/wallet/handlers/deposit_crypto.py — رحلة إيداع USDT كريبتو
-[PLAN_TSA v2.0 / PHASE_16 — 16-4].
+"""modules/wallet/handlers/deposit_crypto.py — رحلة إيداع USDT بنموذج TXID
+[V18 / PHASE_4 / D-7 / D-10 / D-22] — إعادة بناء كاملة.
 
-الشاشات (خطة §8):
-  C-1 اختيار الشبكة (tsa_crypto_intro + تحذير tsa_crypto_no_trc20 — لا TRC20
-      في TSA أصلاً!) — الشبكات الثلاث حصراً (BEP20/ERC20/SOL حسب OD-6)
-  C-2 المبلغ (نفس تحققات القائمة حرفياً)
-  C-3 بطاقة العنوان (tsa_crypto_address: العنوان <code>{esc}</code> + المبلغ
-      **من الرد** pay_amount لا الطلب + الصلاحية) — بلا زر «تحقق» (لا polling
-      API موثق — D11)
+النموذج القديم (white-label + webhook) هُدم (O-4). الرحلة الجديدة **تُبنى
+كاملة الآن وتقودها القدرات حصراً** (D-22): على TSA القدرة فارغة → الزر
+لا يظهر إطلاقاً (حارس د-5) · تعمل فور تفعيل مزوّد يملك
+crypto_txid_networks بلا أي سطر كود جديد — تُبرهن بالفيك في الاختبارات
+(حارس د-1..د-3).
 
-CORE-020: صف PENDING يُنشأ ويُقرَّب commit **أولاً** ثم create_white_label
-خارج الجلسة. فشل → الصف يبقى PENDING بمرجع NULL (F-17) + order_id=DEP-{id}.
+الشاشات (خطة PHASE_4-ب):
+  T-1  اختيار الشبكة — أزرار من provider.capabilities.crypto_txid_networks
+       (TRC20 ثم BEP20 — §4.2) — **لا قائمة ثابتة في الكود**
+  T-2  بطاقة العنوان الثابت (KV payment_usdt_address_{NETWORK} — يضبطه
+       الأدمن) + تحذير «أرسل USDT على شبكة {الشبكة} حصراً ثم أدخل رقم
+       العملية»
+  T-3  إدخال TXID (FSM): تطبيع 0x/تقليم/تحقق 64 Hex (د-2) — ثلاث محاولات
+       فاشلة → إلغاء ودعم. لا مدخل آخر.
+  T-4  التحقق عبر deposit_crypto_service.verify_usdt_txid → شاشات النتيجة
+       (لم تصل بعد + زر إعادة · ائتمان/ظل/غموض/ازدواج).
+
+لا كولباك قديم معلق: أزرار depcry/tsa_net القديمة ميتة مع الرحلة القديمة
+(الصيد العام legacy_buttons/fallback_buttons يلتقطها برسالة انتهاء
+الصلاحية القائمة — سلوك V16 للمتقاعد نفسه).
 """
 from __future__ import annotations
 
 import logging
-from decimal import Decimal, InvalidOperation
-
 from aiogram import F, Router
 from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from database.constants import DepositStatus, TSA_CRYPTO_NETWORKS
 from modules.wallet.handlers.states import DepositState
 from services.settings_service import settings_service
-from services.tsa_client import get_tsa_client
-from services.tsa_errors import TsaRateLimitedError
-from utils.callback_factories import CryptoDepositCallback, TsaNetCallback
+from utils.callback_factories import TsaNetCallback, TxidCopyCallback
 from utils.security import esc
 from utils.translations import get_text
 
 router = Router()
 logger = logging.getLogger(__name__)
+
+# د-2: الحد الأقصى لمحاولات إدخال TXID الفاشلة قبل الإلغاء
+_MAX_TXID_ATTEMPTS = 3
 
 
 def _lang_of(user) -> str:
@@ -48,31 +56,45 @@ def _cancel_kb(lang: str):
     return kb.as_markup()
 
 
+async def _active_networks() -> tuple[str, ...]:
+    """الشبكات من قدرات المزوّد النشط حصراً (D-10 — لا قائمة ثابتة)."""
+    from services.payments import get_payment_provider
+    try:
+        provider = await get_payment_provider()
+    except (RuntimeError, ValueError):
+        return ()
+    return tuple(provider.capabilities.crypto_txid_networks or ())
+
+
 async def show_crypto_networks(method, callback: CallbackQuery,
                                state: FSMContext, user) -> None:
-    """[C-1 / الخط الأحمر 19] اختيار الشبكة — الطوارئ أولاً؛ الشبكات من
-    الثابت TSA_CRYPTO_NETWORKS (يُبنى الزر شرطياً — لا TRC20 أبداً)."""
+    """[T-1] مدخل رحلة TXID — لا يُستدعى أصلاً إلا بقدرة غير فارغة
+    (التوجيه في wallet.deposit_step2 يفحص القدرة أولاً — د-5)."""
     lang = _lang_of(user)
     if await settings_service.is_emergency_stop():
-        await callback.answer(get_text("wallet_emergency_stop", lang), show_alert=True)
+        await callback.answer(get_text("wallet_emergency_stop", lang),
+                              show_alert=True)
         return
+    networks = await _active_networks()
+    if not networks:
+        # حارس مزدوج (القدرة فارغة): لا رحلة — يدوي (fail-closed D-10)
+        logger.warning("TXID: show_crypto_networks بقدرة فارغة — توجيه يدوي")
+        from modules.wallet.handlers.wallet import render_manual_journey
+        return await render_manual_journey(
+            callback, state, user, method, notice=True)
     kb = InlineKeyboardBuilder()
-    net_keys = {"BEP20": "tsa_crypto_net_bep20",
-                "ERC20": "tsa_crypto_net_erc20",
-                "SOL": "tsa_crypto_net_sol"}
-    for net in TSA_CRYPTO_NETWORKS:
+    for net in networks:
         kb.row(InlineKeyboardButton(
-            text=get_text(net_keys[net], lang),
+            text=get_text("txid_net_btn", lang, network=net),
             callback_data=TsaNetCallback(network=net).pack()))
     kb.row(InlineKeyboardButton(
         text=get_text("btn_cancel", lang), callback_data="wallet:main"))
     await state.update_data(
-        tsa_path="crypto", method_id=getattr(method, "id", None),
-        method_name=method.name)
+        tsa_path="crypto_txid", method_id=getattr(method, "id", None),
+        method_name=method.name, txid_attempt=0, tsa_network=None)
     await state.set_state(DepositState.waiting_for_network)
     await callback.message.edit_text(
-        get_text("tsa_crypto_intro", lang) + "\n\n" +
-        get_text("tsa_crypto_no_trc20", lang),
+        get_text("txid_intro", lang),
         reply_markup=kb.as_markup())
     await callback.answer()
 
@@ -81,165 +103,138 @@ async def show_crypto_networks(method, callback: CallbackQuery,
 async def crypto_network_chosen(callback: CallbackQuery,
                                 callback_data: TsaNetCallback,
                                 state: FSMContext, user):
-    """[C-1→C-2] الشبكة اختيرت → إدخال المبلغ (نفس مفتاح القائمة)."""
+    """[T-1→T-2] الشبكة اختيرت (من قدرات المزوّد) → بطاقة العنوان الثابت."""
     lang = _lang_of(user)
-    network = str(callback_data.network or "").upper()
-    if network not in TSA_CRYPTO_NETWORKS:
+    data = await state.get_data()
+    if data.get("tsa_path") != "crypto_txid":
+        raise SkipHandler  # رحلة white-label القديمة ماتت — لا معالج آخر
+    network = str(callback_data.network or "").strip().upper()
+    networks = await _active_networks()
+    if network not in networks:
         await callback.answer(get_text("err_generic_short", lang))
         return
-    await state.update_data(tsa_network=network)
-    await state.set_state(DepositState.waiting_for_amount)
+    address = await settings_service.get_payment_usdt_address(network)
+    if not address:
+        # عقد صدق V12: عنوان غير مضبوط = الرحلة غير جاهزة أصلاً
+        await callback.message.edit_text(
+            get_text("txid_not_ready", lang),
+            reply_markup=_cancel_kb(lang), parse_mode="HTML")
+        await callback.answer()
+        return
+    await state.update_data(tsa_network=network, txid_address=address)
+    await state.set_state(DepositState.waiting_for_tx_id)
+    kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(
+        text=get_text("btn_copy_addr", lang),
+        callback_data=TxidCopyCallback(network=network).pack()))
+    kb.row(InlineKeyboardButton(
+        text=get_text("btn_cancel", lang), callback_data="wallet:main"))
     await callback.message.edit_text(
-        get_text("wallet_enter_amount", lang),
-        reply_markup=_cancel_kb(lang), parse_mode="HTML")
+        get_text("txid_address_card", lang,
+                 network=esc(network), address=esc(address)) + "\n\n" +
+        get_text("txid_network_warning", lang, network=esc(network)) + "\n\n" +
+        get_text("txid_enter_prompt", lang),
+        reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 
-@router.message(DepositState.waiting_for_amount)
-async def crypto_amount_step(message: Message, state: FSMContext, user):
-    """[C-2→C-3] المبلغ → إنشاء العنوان. نفس تحققات المبلغ القائمة حرفياً؛
-    صف PENDING يُنشأ ويُقرَّب commit أولاً ثم النداء **خارج الجلسة** (CORE-020)."""
-    data = await state.get_data()
-    if data.get("tsa_path") != "crypto":
-        raise SkipHandler  # المسار التلقائي/اليدوي يعمل كما هو
+@router.callback_query(TxidCopyCallback.filter())
+async def crypto_copy_address(callback: CallbackQuery,
+                              callback_data: TxidCopyCallback, user):
+    """زر نسخ العنوان — إجابة toast باسم الشبكة (العنوان ليس سراً)."""
+    await callback.answer(str(callback_data.network or ""), show_alert=False)
+
+
+@router.message(DepositState.waiting_for_tx_id)
+async def crypto_txid_step(message: Message, state: FSMContext, user, bot=None):
+    """[T-3] إدخال TXID → [T-4] التحقق عبر المحرك (لا صف قبل نتيجة موجودة).
+
+    ثلاث محاولات إدخال فاشلة → إلغاء + دعم (نمط الرحلات القائمة).
+    """
     lang = _lang_of(user)
+    data = await state.get_data()
+    if data.get("tsa_path") != "crypto_txid":
+        raise SkipHandler  # المساران التلقائي/اليدوي يعملان كما هما
+    network = str(data.get("tsa_network") or "")
+
+    from services.deposit_crypto_service import normalize_txid
+    raw = (message.text or "").strip()
+    txid = normalize_txid(raw)
+    if txid is None:
+        attempt = int(data.get("txid_attempt") or 0) + 1
+        if attempt >= _MAX_TXID_ATTEMPTS:
+            await state.clear()
+            await message.answer(get_text("txid_too_many_invalid", lang),
+                                 reply_markup=_cancel_kb(lang))
+            return
+        await state.update_data(txid_attempt=attempt)
+        await message.answer(get_text(
+            "txid_invalid", lang, remaining=_MAX_TXID_ATTEMPTS - attempt))
+        return
+
+    await message.answer(get_text("txid_verifying", lang))
+    from services.deposit_crypto_service import verify_usdt_txid
     try:
-        amount_str = message.text.replace('$', '').strip() if message.text else ""
-        if 'e' in amount_str.lower():
-            await message.answer(get_text('wallet_invalid_amount', lang))
-            return
-        amount_usd = Decimal(amount_str)
-        if amount_usd.is_nan() or amount_usd.is_infinite():
-            await message.answer(get_text('wallet_invalid_amount', lang))
-            return
-        amount_usd = amount_usd.quantize(Decimal("0.01"))
-        min_deposit_cents = await settings_service.get_min_deposit()
-        min_deposit = Decimal(min_deposit_cents) / Decimal("100")
-        MAX_DEPOSIT_USD = Decimal("10000")
-        if amount_usd <= 0:
-            raise ValueError("Amount must be positive")
-        if amount_usd > MAX_DEPOSIT_USD:
-            await message.answer(get_text('wallet_max_deposit', lang, max_deposit=str(MAX_DEPOSIT_USD)))
-            return
-        if amount_usd < min_deposit:
-            await message.answer(get_text('wallet_min_deposit', lang, min_deposit=str(min_deposit)))
-            return
+        result = await verify_usdt_txid(user, network, txid, bot=bot)
+    except Exception as exc:
+        logger.error("TXID: فشل غير متوقع في رحلة الزبون: %s", exc,
+                     exc_info=True)
+        await message.answer(get_text("err_generic_short", lang))
+        return
 
-        from database.manager import db_manager
-        deposit = await db_manager.get_or_create_auto_deposit(
-            user_id=user.telegram_id, provider="tsa_crypto",
-            amount_cents=int(amount_usd * 100),
-            method_name=str(data.get("method_name") or "USDT"),
-            currency="USDT", raw_amount_text=str(amount_usd))
-
-        # CORE-020: النداء خارج الجلسة بعد commit الصف — D17: قص القيم
-        network = str(data.get("tsa_network") or "BEP20")
-        lifetime = await settings_service.get_tsa_crypto_lifetime_minutes()
-        coverage = await settings_service.get_tsa_crypto_underpaid_coverage()
-        client = get_tsa_client()
-        try:
-            wl = await client.create_crypto_white_label(
-                Decimal(amount_usd), currency="USDT", network=network,
-                order_id=f"DEP-{deposit.id}",  # ≤100 محرف ✓ (D19)
-                lifetime_minutes=lifetime,
-                under_paid_coverage=coverage)
-        except TsaRateLimitedError as exc:
-            # F-3: الثواني حرفياً من الرد — الصف يبقى PENDING (F-17)
-            await message.answer(get_text(
-                "tsa_dep_rate_limited", lang,
-                seconds=int(exc.retry_after or 60)))
-            return
-        except Exception as exc:
-            # F-17: فشل الإنشاء → الصف يبقى PENDING بمرجع NULL (إعادة/إلغاء)
-            logger.error("TSA: فشل إنشاء عنوان كريبتو: %s", exc)
-            await _show_create_failed(message, deposit.id, lang)
-            return
-
-        track_id = str(wl.get("track_id") or "")
-        address = str(wl.get("crypto_address") or wl.get("address") or "")
-        pay_amount = str(wl.get("pay_amount") or amount_usd)
-        from datetime import datetime, timedelta, timezone
-        expires_at = datetime.now(timezone.utc) + timedelta(minutes=lifetime)
-        await db_manager.mark_crypto_fields(
-            deposit.id, track_id, address, expires_at, pay_amount)
-
-        # C-3: بطاقة العنوان — المبلغ الدقيق من الرد (لا الطلب)
+    if result.outcome == "NOT_ARRIVED":
+        # لم تصل بعد — لا صف أُنشئ (نص الخطة) — زر إعادة إدخال
         kb = InlineKeyboardBuilder()
         kb.row(InlineKeyboardButton(
-            text=get_text("btn_tsa_crypto_cancel", lang),
-            callback_data=CryptoDepositCallback(
-                action="cancel", deposit_id=deposit.id).pack()))
-        await message.answer(
-            get_text("tsa_crypto_address", lang,
-                     minutes=lifetime, address=esc(address),
-                     amount=esc(pay_amount), network=esc(network)) +
-            "\n\n" + get_text("tsa_crypto_waiting", lang),
-            reply_markup=kb.as_markup(), parse_mode="HTML")
-        await message.answer(
-            get_text("tsa_crypto_no_trc20", lang), parse_mode="HTML")
+            text=get_text("btn_txid_retry", lang),
+            callback_data="txidret"))
+        kb.row(InlineKeyboardButton(
+            text=get_text("btn_cancel", lang), callback_data="wallet:main"))
+        await message.answer(get_text("txid_not_arrived", lang),
+                             reply_markup=kb.as_markup())
+        await state.update_data(txid_retry_txid=txid)
+        return
+    if result.outcome == "DUP":
         await state.clear()
-    except (ValueError, InvalidOperation):
-        await message.answer(get_text('wallet_invalid_amount', lang))
-    except Exception as e:
-        logger.error("Error in crypto_amount_step: %s", e)
-        await message.answer(get_text('err_generic_short', lang))
+        await message.answer(get_text("txid_dup", lang))
+        return
+    if result.outcome == "RATE_LIMITED":
+        seconds = int(result.retry_after or 60)
+        await message.answer(get_text(
+            "tsa_dep_rate_limited", lang, seconds=seconds))
+        return
+    if result.outcome in ("UNKNOWN", "ERROR"):
+        await message.answer(get_text("txid_unknown_retry_later", lang))
+        return
+    if result.outcome == "AMBIGUOUS":
+        await state.clear()
+        await message.answer(get_text("txid_ambiguous_user", lang))
+        return
+    # CREDITTED (بلا ظل) أو SHADOW/OVER_CAP (طابور الأدمن)
+    await state.clear()
+    amount_usd = (result.final_cents or 0) / 100
+    if result.outcome == "CREDITTED":
+        await message.answer(get_text(
+            "txid_credited", lang, amount=f"{amount_usd:.2f}"))
+    else:
+        await message.answer(get_text(
+            "txid_queued_admin", lang, amount=f"{amount_usd:.2f}"))
 
 
-async def _show_create_failed(message: Message, deposit_id: int, lang: str):
-    """[F-17] فشل إنشاء العنوان: الصف يبقى PENDING بمرجع NULL — زر إعادة
-    المحاولة (إدخال مبلغ جديد) + إلغاء الطلب."""
-    kb = InlineKeyboardBuilder()
-    kb.row(InlineKeyboardButton(
-        text=get_text("btn_tsa_retry", lang),
-        callback_data=CryptoDepositCallback(
-            action="retry", deposit_id=deposit_id).pack()))
-    kb.row(InlineKeyboardButton(
-        text=get_text("btn_tsa_crypto_cancel", lang),
-        callback_data=CryptoDepositCallback(
-            action="cancel", deposit_id=deposit_id).pack()))
-    await message.answer(
-        get_text("tsa_crypto_create_failed", lang),
-        reply_markup=kb.as_markup())
-
-
-@router.callback_query(CryptoDepositCallback.filter(F.action == "retry"))
-async def crypto_retry(callback: CallbackQuery, callback_data: CryptoDepositCallback,
-                       state: FSMContext, user):
-    """[F-17] إعادة المحاولة: العودة لخطوة الشبكة (عنوان جديد)."""
+@router.callback_query(F.data == "txidret")
+async def crypto_txid_retry(callback: CallbackQuery, state: FSMContext, user):
+    """زر «إعادة إدخال رقم العملية» بعد «لم تصل بعد» — نفس الشبكة/العنوان."""
     lang = _lang_of(user)
-    from database.manager import db_manager
-    deposit = await db_manager.get_pending_deposit(callback_data.deposit_id)
-    if not deposit or deposit.status != DepositStatus.PENDING:
+    data = await state.get_data()
+    if data.get("tsa_path") != "crypto_txid":
         await callback.answer(get_text("err_generic_short", lang))
         return
-    await show_crypto_networks(_method_of(deposit), callback, state, user)
-
-
-def _method_of(deposit):
-    class _M:
-        id = None
-        name = str(getattr(deposit, "method_name", None) or "USDT")
-    return _M()
-
-
-@router.callback_query(CryptoDepositCallback.filter(F.action == "cancel"))
-async def crypto_cancel(callback: CallbackQuery, callback_data: CryptoDepositCallback,
-                        state: FSMContext, user):
-    """[C-3 / 16-4] إلغاء الطلب قبل أي دفعة مرصودة فقط — REJECTED بسبب
-    tsa_crypto_cancelled (بعد Paying الزر يرفض بلطف: الدفعة مرصودة)."""
-    lang = _lang_of(user)
-    from database.constants import DepositStatus
-    from database.manager import db_manager
-    deposit = await db_manager.get_pending_deposit(callback_data.deposit_id)
-    if not deposit or deposit.status != DepositStatus.PENDING:
-        await callback.answer(get_text("err_generic_short", lang))
-        return
-    # بعد رصد دفعة (Paying) لا إلغاء: تُدار من لوحة TSA / الـ webhook
-    marker = str(deposit.admin_message or "")
-    if marker.startswith("PAYING"):
-        await callback.answer(get_text("tsa_crypto_paying", lang), show_alert=True)
-        return
-    await db_manager.reject_deposit_system(deposit.id, "tsa_crypto_cancelled")
+    network = str(data.get("tsa_network") or "")
+    address = str(data.get("txid_address") or "")
+    await state.set_state(DepositState.waiting_for_tx_id)
     await callback.message.edit_text(
-        get_text("tsa_crypto_cancelled", lang))
+        get_text("txid_address_card", lang,
+                 network=esc(network), address=esc(address)) + "\n\n" +
+        get_text("txid_enter_prompt", lang),
+        reply_markup=_cancel_kb(lang), parse_mode="HTML")
     await callback.answer()

@@ -78,10 +78,9 @@ def _build_full_dispatcher() -> Dispatcher:
     )
     from modules.admin.handlers import (
         admin_providers as admin_providers_module,
-        admin_tsa as admin_tsa_module,
-        admin_tsa_queues as admin_tsa_queues_module,
-        admin_tsa_setup as admin_tsa_setup_module,
-        admin_withdraw as admin_withdraw_module,
+        admin_pay as admin_pay_module,
+        admin_pay_queues as admin_pay_queues_module,
+        admin_pay_setup as admin_pay_setup_module,
     )
     from modules.orders.handlers import purchase_handlers as purchase_module
     from modules.products.handlers import products
@@ -106,8 +105,8 @@ def _build_full_dispatcher() -> Dispatcher:
         admin_inventory_module.router, admin_modes_module.router,
         admin_team_module.router, admin_audit_module.router,
         admin_database_module.router, admin_providers_module.router,
-        admin_tsa_module.router, admin_tsa_queues_module.router,
-        admin_tsa_setup_module.router, admin_withdraw_module.router,
+        admin_pay_module.router, admin_pay_queues_module.router,
+        admin_pay_setup_module.router,
         legacy_router,
     ]
 

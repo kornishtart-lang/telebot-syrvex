@@ -9,6 +9,13 @@ Target services (Task ID: 7b):
   - settings_service         (get/set_setting round-trip + default fallback)
   - referral_service         (clawback_commission_on_order callable, VULN-2.10)
 
+[V18/PHASE_9] قائمة الوحدات المالية بعد V18 (تحديث قائمة الخطة):
+  * محذوفة مع ميزاتها: payout_service (السحب — O-1) · tsa_webhook
+    (الويبهوك — D-7) · white-label crypto mixin.
+  * مدخلة: services/payments/* (الطبقة المحايدة D-3) · recharge_categories
+    · recharge_queue — تغطيتها السلوكية العميقة في tests/payments/ (150+
+    حارساً) وهنا حارس بنيوي يؤكد سلامة الخريطة.
+
 The autouse `setup_test_env` fixture (from the root conftest.py) rebuilds a
 fresh SQLite schema for every test, so each test starts with an empty DB.
 """
@@ -279,3 +286,42 @@ class TestReferralService:
     def test_clawback_commission_is_callable(self):
         assert callable(referral_svc.clawback_commission_on_order)
         assert callable(referral_service.referral_service.clawback_commission_on_order)
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 8. [V18/PHASE_9] خريطة الوحدات المالية بعد V18 — حارس بنيوي
+# ═════════════════════════════════════════════════════════════════════════════
+class TestV18FinancialModulesMap:
+    """الوحدات المحذوفة غائبة فعلاً (لا ظلال ميتة) والطبقة المحايدة حاضرة
+    بتفرعاتها — العمق السلوكي في tests/payments/ وهذا حارس الخريطة."""
+
+    def test_deleted_financial_modules_are_gone(self):
+        import importlib.util
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        for deleted in ("services/payout_service.py",
+                        "monitoring/tsa_webhook.py",
+                        "modules/wallet/handlers/admin_withdraw.py"):
+            assert not (root / deleted).exists(), deleted
+        for name in ("services.payout_service", "monitoring.tsa_webhook"):
+            assert importlib.util.find_spec(name) is None, name
+
+    def test_payments_layer_modules_present(self):
+        import importlib
+        for name in ("services.payments",
+                     "services.payments.base",
+                     "services.payments.errors",
+                     "services.payments.envelope",
+                     "services.payments.registry",
+                     "services.payments.providers.tsa",
+                     "services.payments.providers.apisyria",
+                     "services.recharge_categories",
+                     "services.recharge_queue"):
+            module = importlib.import_module(name)
+            assert module is not None, name
+
+    def test_registry_shape_post_v18(self):
+        from services.payments.registry import (
+            IMPLEMENTED, KNOWN_UNIMPLEMENTED)
+        assert set(IMPLEMENTED) == {"tsa"}          # D-21: tsa حصراً
+        assert "apisyria" in KNOWN_UNIMPLEMENTED

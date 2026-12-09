@@ -20,7 +20,7 @@ from aiogram.types import CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardButton
 
-from database.constants import DepositStatus
+from database.constants import DepositStatus, PROVIDER_DISPLAY_NAMES
 from utils.callback_factories import WalletCallback, WalletHistoryCallback
 from utils.money import format_cents_as_usd
 from utils.security import esc
@@ -62,23 +62,41 @@ def _rel_date(dt, lang: str) -> str:
         return ""
 
 
+def _sanitize_reason(reason: str) -> str:
+    """[V20-P4/D-9 قراءةً — بلاغ C6] تعقيم عرضي لأي كود مزوّد خام
+    (tsa_sham/tsa_syriatel/…) مخزَّن في أسباب سجلات الإنتاج القديمة —
+    بيانات القديم تُنظَّف **عند العرض** لا بترحيل (D-11: صفر ترحيلات
+    V20) — نفس خريطة الأسماء الودّية التي تكتب بها المستودع (مصدر واحد)."""
+    out = str(reason or "")
+    for code, display in PROVIDER_DISPLAY_NAMES.items():
+        if code in out:
+            out = out.replace(code, display)
+    return out
+
+
 def _row_line(log, lang: str) -> str:
-    """صف عرض موحّد: أيقونة + مبلغ منسق + سبب + تاريخ نسبي (خطة W-2).
+    """صف عرض موحّد: أيقونة + مبلغ منسق + تاريخ نسبي (خطة W-2).
     [V7-UX] سبب السجل (reason) للمشتريات/التسويات — كان الصف بلا أي
-    تفصيل يميّز معاملة عن أخرى."""
+    تفصيل يميّز معاملة عن أخرى.
+    [V20-P4/D-10 — O-6 «معاملاتي غير جيد نظرياً»] سطر السياق 💬 يُعرض
+    **لكل الأنواع عند وجود السبب** (طلب # · عملية # · المنتج — من reason
+    القائم المخزَّن أصلاً؛ كان يُعرض للتسويات فقط) · [D-9] السبب يُعقَّم
+    عرضياً من أي كود مزوّد خام تاريخي قبل العرض."""
     amount = format_cents_as_usd(abs(int(log.amount or 0)))
     date = _rel_date(log.created_at, lang)
-    reason = esc(str(getattr(log, "reason", "") or "")[:60])
+    reason = esc(_sanitize_reason(
+        str(getattr(log, "reason", "") or ""))[:120])
     t = str(getattr(log.type, "value", log.type) or "")
     if t in _DEPOSIT_TYPES:
-        return get_text("wh_row_deposit", lang, amount=amount, date=date)
-    if t in _REFUND_TYPES:
-        return get_text("wh_row_refund", lang, amount=amount, date=date)
-    if t in _PURCHASE_TYPES:
-        return get_text("wh_row_purchase", lang, amount=amount, date=date)
-    sign = "+" if int(log.amount or 0) >= 0 else "−"
-    line = get_text(
-        "wh_row_adjust", lang, sign=sign, amount=amount, date=date)
+        line = get_text("wh_row_deposit", lang, amount=amount, date=date)
+    elif t in _REFUND_TYPES:
+        line = get_text("wh_row_refund", lang, amount=amount, date=date)
+    elif t in _PURCHASE_TYPES:
+        line = get_text("wh_row_purchase", lang, amount=amount, date=date)
+    else:
+        sign = "+" if int(log.amount or 0) >= 0 else "−"
+        line = get_text(
+            "wh_row_adjust", lang, sign=sign, amount=amount, date=date)
     return line if not reason else line + "\n💬 " + reason
 
 
@@ -204,28 +222,12 @@ async def my_deposits_screen(callback: CallbackQuery, user):
                 method = esc(str(d.method_name or ""))[:40]
                 date = _rel_date(getattr(d, "created_at", None), lang)
                 if d.status == DepositStatus.PENDING:
-                    expiry_note = ""
-                    if d.provider == "tsa_crypto" and d.crypto_address and d.expires_at:
-                        try:
-                            from dateutil import parser as _dp
-                            exp = d.expires_at
-                            if isinstance(exp, str):
-                                exp = _dp.parse(exp)
-                            if exp.tzinfo is None:
-                                exp = exp.replace(tzinfo=timezone.utc)
-                            minutes = int((exp - datetime.now(timezone.utc)).total_seconds() // 60)
-                            if minutes > 0:
-                                expiry_note = "\n" + get_text(
-                                    "my_deposits_expiry_note", lang, minutes=minutes) + \
-                                    "\n<code>" + esc(d.crypto_address) + "</code>"
-                        except Exception:
-                            pass
-                    # expiry_note يُمرَّر فارغاً في القالب ثم يُلحَق (القالب يحمل
-                    # حرف {expiry_note} — تنسيق آمن ثم إلحاق المدة)
+                    # [V18/PHASE_5] عرض صلاحية عنوان الكريبتو حُذف مع عمودي
+                    # white-label (track_id/expires_at — 0017): لا عناوين مؤقتة.
                     lines.append(get_text(
                         "my_deposits_pending", lang,
                         id=d.id, amount=amount, method=method,
-                        date=date, expiry_note="") + expiry_note)
+                        date=date, expiry_note=""))
                 else:
                     icon = "✅" if d.status == DepositStatus.COMPLETED else "❌"
                     lines.append(

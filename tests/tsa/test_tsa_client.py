@@ -16,9 +16,6 @@
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
-import json
 import logging
 from decimal import Decimal
 
@@ -60,26 +57,6 @@ async def test_1_local_header_and_no_key_in_url():
     # لا مفتاح في الروابط أبداً (الخط الأحمر 5)
     assert API_KEY not in captured["url"]
     assert MERCHANT_KEY not in captured["url"]
-
-
-async def test_1_crypto_uses_merchant_api_key_header_exactly():
-    captured = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["headers"] = dict(request.headers)
-        captured["body"] = json.loads(request.content.decode())
-        return httpx.Response(200, json={
-            "track_id": "tr_1", "crypto_address": "0xabc", "pay_amount": "10"})
-
-    client = make_client(handler)
-    wl = await client.create_crypto_white_label(
-        Decimal("10"), network="BEP20", order_id="DEP-1",
-        lifetime_minutes=60, under_paid_coverage=2)
-    # هيدر merchant_api_key حرفياً (D2) — ليس Authorization ولا X-Api-Key
-    assert captured["headers"]["merchant_api_key"] == MERCHANT_KEY
-    assert "Authorization" not in captured["headers"]
-    assert "X-Api-Key" not in captured["headers"]
-    assert wl["track_id"] == "tr_1"
 
 
 @pytest.mark.parametrize("code,exc", [
@@ -170,27 +147,8 @@ async def test_6_decimal_on_syriatel_text_balance_and_sham_json_number():
 
 # ── (7): توقيع webhook الكريبتو HMAC-SHA512 ──────────────────────────────────
 
-async def test_7_webhook_signature_ok_uppercase_and_garbage():
-    raw = b'{"track_id":"tr_1","status":"Paid"}'
-    digest = hmac.new(MERCHANT_KEY.encode(), raw, hashlib.sha512).hexdigest()
-    client = make_client(lambda r: httpx.Response(200, json={}))
-    # هيدر بأحرف كبيرة ومسافة بيضاء — يُطبَّع ويقارن
-    assert await client.verify_crypto_webhook(raw, digest.upper() + "  ") is True
-    # توقيع خاطئ
-    assert await client.verify_crypto_webhook(raw, "deadbeef" * 16) is False
-    # جسم معدّل
-    assert await client.verify_crypto_webhook(b"tampered", digest) is False
-
-
-async def test_7_webhook_without_merchant_key_rejected():
-    client = make_client(lambda r: httpx.Response(200, json={}),
-                         merchant_api_key=None)
-    # لا مفتاح في المنشئ ولا DB ولا env → رفض (لا 500)
-    assert await client.verify_crypto_webhook(b"x", "y") is False
-
-
-# ── (8): المفاتيح DB المشفرة أولاً ثم env + reload_credentials ─────────────
-
+# [V18/PHASE_4/D-7] حارس white-label/webhook حُذف مع البوابة.
+# [V18/PHASE_4/D-7] حارس white-label/webhook حُذف مع البوابة.
 async def test_8_keys_from_db_encrypted_first(monkeypatch, fernet_key):
     from utils.security import encrypt_value
     import tests.tsa.conftest as cf
@@ -308,31 +266,7 @@ async def test_list_accounts_returns_list():
     assert len(accounts) == 2 and accounts[0]["address"] == "0x1"
 
 
-async def test_create_white_label_payload_and_response():
-    captured = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["headers"] = dict(request.headers)
-        captured["body"] = json.loads(request.content.decode())
-        return httpx.Response(200, json={
-            "track_id": "tr_9", "crypto_address": "0xADDR",
-            "pay_amount": "9.99", "expires_at": "2026-12-02T10:00:00Z"})
-
-    client = make_client(handler)
-    wl = await client.create_crypto_white_label(
-        Decimal("10"), network="SOL", order_id="DEP-42",
-        lifetime_minutes=120, under_paid_coverage=3)
-    # هيدر merchant_api_key حرفياً (D2) — لا Authorization ولا X-Api-Key
-    assert captured["headers"]["merchant_api_key"] == MERCHANT_KEY
-    assert "Authorization" not in captured["headers"]
-    assert captured["body"]["order_id"] == "DEP-42"
-    assert captured["body"]["lifetime"] == 120
-    assert captured["body"]["under_paid_coverage"] == 3
-    assert captured["body"]["network"] == "SOL"
-    assert captured["body"]["amount"] == "10"
-    assert wl["track_id"] == "tr_9" and wl["crypto_address"] == "0xADDR"
-
-
+# [V18/PHASE_4/D-7] حارس white-label/webhook حُذف مع البوابة.
 def test_singleton_lazy_and_reload():
     c1 = get_tsa_client()
     assert get_tsa_client() is c1

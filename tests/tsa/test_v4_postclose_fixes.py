@@ -69,13 +69,19 @@ def _user(uid: int = 777, lang: str = "ar") -> MagicMock:
 
 
 async def test_01_f2_not_found_final_switches_to_manual_photo(monkeypatch):
-    """[F-2] المحاولة الثالثة النهائية → تحويل يدوي حقيقي
-    (waiting_for_proof + wallet_send_proof) — لا NameError ولا err_generic."""
+    """[F-2 → V14-UNMIX] المحاولة الثالثة النهائية → **إغلاق الرحلة** لا
+    تحويل يدوي: state.clear + رسالة الإغلاق والدعم — انظر tsa_dep_not_found_final_closed.
+    (التاريخ: في V4 كان الفرع ينهار بـ NameError فحوّلناه لمراجعة الصورة؛
+    بلاغ المالك 2026-12-05: «لا نعد نخلط الدفع اليدوي بالتلقائي» ألغى
+    التحويل ذاته — الفشل النهائي يُغلق نظامياً بلا أي طلب يدوي للأدمن.)"""
     from database.manager import db_manager
     from services import deposit_auto_service
 
     async def fake_get_or_create(**kw):
         return SimpleNamespace(id=1, **kw)
+
+    async def fake_mark(*a, **kw):
+        return None
 
     async def fake_verify(deposit, raw, user, bot=None, attempt=1,
                           client=None, gsm=None):  # [V8] gsm حساب التناوب
@@ -84,6 +90,7 @@ async def test_01_f2_not_found_final_switches_to_manual_photo(monkeypatch):
 
     monkeypatch.setattr(db_manager, "get_or_create_auto_deposit",
                         lambda *a, **kw: fake_get_or_create(**kw))
+    monkeypatch.setattr(db_manager, "mark_deposit_queue_reason", fake_mark)
     monkeypatch.setattr(deposit_auto_service, "verify_and_credit", fake_verify)
 
     msg = TxMessage("TX12345")
@@ -93,17 +100,26 @@ async def test_01_f2_not_found_final_switches_to_manual_photo(monkeypatch):
 
     await da.tsa_auto_tx_step(msg, state, user, bot=MagicMock())
 
-    # التحويل اليدوي حدث فعلاً — قبل الإصلاح كان NameError يمنعه كلياً
-    assert state.states == [DepositState.waiting_for_proof], (
-        "F-2 لم يتحول إلى waiting_for_proof — عاد صنف NameError؟")
-    assert any(u.get("tsa_provider") == "tsa_sham" for u in state.updates)
+    # [V14] الرحلة أُغلقت (clear) ولم تتحول يداً لأي waiting_for_proof
+    assert state.states == [], "لم تُمسح الحالة — الرحلة لم تُغلق"
+    assert not state._data, "بيانات FSM لم تُمسح — الرحلة لم تُغلق"
 
     texts = [c.args[0] for c in msg.answer.await_args_list]
-    assert get_text("tsa_dep_not_found_final", "ar") in texts[2], (
-        "رسالة المراجعة اليدوية النهائية غائبة")
-    assert "10" in texts[1] and "$" in texts[1], "wallet_send_proof بلا المبلغ"
+    closure = get_text("tsa_dep_not_found_final_closed", "ar",
+                       id=1, tx_id="TX12345", tries=3)
+    # [V20-P3/O-5 · D-1 — تحديث التوقع بإسناد بطاقة واحدة للخطأ، لا تمرير
+    # فشل]: الإغلاق لم يعد رسالة مستقلة بل **سطر حالة داخل بطاقة الرحلة**
+    # (صفر رسائل جديدة في خطوة الرقم — بلاغ الميدان C5) — البطاقة الختامية
+    # تحمل الإغلاق محتوىً وسطر تذكير الرقم مُسقط (الرحلة أُغلقت).
+    assert any(closure in t for t in texts), (
+        "إغلاق الرحلة النهائية غائب عن بطاقة الرحلة — عاد التحويل اليدوي؟")
+    final_cards = [t for t in texts if closure in t]
+    assert "رقم العملية» من رسالة تأكيد" not in final_cards[-1], (
+        "تذكير إرسال الرقم بعد الإغلاق — البطاقة الختامية تقفل الرحلة")
     assert not any(get_text("err_generic_short", "ar") == t for t in texts), (
         "err_generic_short ظهر — المعالج انهار داخلياً")
+    assert not any("إيصال" in t or "wallet_send_proof" in t for t in texts), (
+        "تلميح إيصال ظهر — خلط اليدوي بالتلقائي عاد؟")
 
 
 async def test_02_manual_deposit_renders_amount_entry(monkeypatch):

@@ -54,6 +54,9 @@ EXPECTED_UP_FILES = {
     "0013_category_icon.sql",  # [NAV-CAT v3.0 / المرحلة 5 — أيقونة عرض القسم (P-25)]
     "0014_tsa_auto_deposits.sql",  # [PLAN_TSA v2.0 / PHASE_15 — أعمدة الدفع التلقائي + كود طرق الدفع (D3/D4)]
     "0015_withdrawals.sql",  # [PLAN_TSA v2.0 / PHASE_18 — جدول طلبات السحب (ADR-0025)]
+    "0016_pending_deposit_gsm.sql",  # [TH-4-FIX / V16 — عمود حساب سيريتيل المختار للتناوب]
+    "0017_payment_provider_neutral.sql",  # [V18/PHASE_5 — recharge_requests + إسقاط السحب + تنظيف white-label]
+    "0018_fx_rate_pinned.sql",  # [V19/PHASE_2 — سعر الصرف المثبّت للرحلة (D-4)]
 }
 EXPECTED_DOWN_FILES = {
     "0001_auditing.down.sql",
@@ -70,11 +73,15 @@ EXPECTED_DOWN_FILES = {
     "0013_category_icon.down.sql",  # [NAV-CAT v3.0 / المرحلة 5] (عمود عرض قابل للإسقاط)
     "0014_tsa_auto_deposits.down.sql",  # [PLAN_TSA v2.0 / PHASE_15] (أعمدة/فهارس قابلة للإسقاط)
     "0015_withdrawals.down.sql",  # [PLAN_TSA v2.0 / PHASE_18] (الجدول وفهرساه قابلان للإسقاط)
+    "0016_pending_deposit_gsm.down.sql",  # [TH-4-FIX / V16] (عمود بيانات قابل للإسقاط)
+    "0017_payment_provider_neutral.down.sql",  # [V18/PHASE_5] (عكس كامل — عرف 0015)
+    "0018_fx_rate_pinned.down.sql",  # [V19/PHASE_2] (عمود بيانات قابل للإسقاط — عرف 0016)
 }
 RUNNER_MODULES = [
     ROOT / "ops" / "db" / "migrate.py",
     ROOT / "ops" / "db" / "migrate_schema.py",
     ROOT / "ops" / "db" / "migrate_verify.py",
+    ROOT / "ops" / "db" / "migrate_preflight.py",  # [V18.1/F7-2/F7-3] preflight+rebaseline (شقيق stdlib-only)
 ]
 # psql-transaction statements owned by the RUNNER, forbidden inside files
 # (plpgsql bare BEGIN/END blocks never match: they carry no semicolon here).
@@ -559,12 +566,9 @@ class TestStaticGates:
             assert fragment in content, f"0015 missing: {fragment}"
         assert "CREATE TYPE" not in content.upper(), \
             "0015 status is text by design (easier down reversal — 18-ج)"
-        # المرآة الحية + اللقطة المجمدة (17 جدولاً)
-        models = _read("database/models.py")
-        assert "class WithdrawalRequest(Base)" in models
-        schema = _read("ops/db/migrate_schema.py")
-        assert '"withdrawal_requests"' in schema
-        assert "Index('ix_withdrawals_user_status_created'," in models
+        # [V18/PHASE_5/0017] الجدول يسقط في 0017 (النص التاريخي للسلسلة يبقى
+        # بلا مساس — عرف append-only O-2) · المرآة الحية تحمل RechargeRequest
+        # واللقطة المجمدة (17 جدولاً) تحمل recharge_requests.
         # down يسقط الفهرسين ثم الجدول
         down = _read("ops/db/migrations/0015_withdrawals.down.sql")
         down_lines = [ln.strip() for ln in down.splitlines()
@@ -576,9 +580,88 @@ class TestStaticGates:
         ]
 
 
+    def test_0017_fidelity_payment_provider_neutral(self):
+        """[V18 / PHASE_5 / O-1 · O-2 · D-13] جدول recharge_requests بأعمدته
+        الـ14 حرفياً (provider منذ اليوم الأول · idempotency_key UNIQUE D-11)
+        + إسقاط withdrawal_requests + تنظيف عمودي white-label من
+        pending_deposits + المرآة الحية (RechargeRequest) واللقطة المجمدة
+        (17 جدولاً — recharge بدل withdrawal) + down عكس كامل."""
+        content = _read("ops/db/migrations/0017_payment_provider_neutral.sql")
+        for fragment in (
+            "CREATE TABLE IF NOT EXISTS recharge_requests",
+            "user_id          BIGINT NOT NULL REFERENCES users(telegram_id)",
+            "provider         VARCHAR(32) NOT NULL",
+            "source           VARCHAR(32)",
+            "category         VARCHAR(16)",
+            "charged_cents    BIGINT NOT NULL CHECK (charged_cents > 0)",
+            "cost_amount      NUMERIC(14,2)",
+            "target_gsm       VARCHAR(16) NOT NULL",
+            "idempotency_key  VARCHAR(64) UNIQUE",
+            "ref              VARCHAR(128)",
+            "status           VARCHAR(16) NOT NULL DEFAULT 'PENDING'",
+            "failure_reason   TEXT",
+            "created_at       TIMESTAMPTZ NOT NULL DEFAULT now()",
+            "processed_at     TIMESTAMPTZ",
+            "CREATE INDEX IF NOT EXISTS ix_recharge_user_status_created",
+            "CREATE INDEX IF NOT EXISTS ix_recharge_status_created",
+            # إسقاط السحب (فهرساه أولاً — عرف 0015)
+            "DROP INDEX IF EXISTS ix_withdrawals_status_created",
+            "DROP TABLE IF EXISTS withdrawal_requests",
+            # تنظيف white-label
+            "DROP INDEX IF EXISTS idx_pending_deposits_track_id",
+            "ALTER TABLE pending_deposits DROP COLUMN IF EXISTS track_id",
+            "ALTER TABLE pending_deposits DROP COLUMN IF EXISTS expires_at",
+        ):
+            assert fragment in content, f"0017 missing: {fragment}"
+        assert "CREATE TYPE" not in content.upper(), "0017 status نص بعرف 0015"
+        # المرآة الحية + اللقطة المجمدة
+        models = _read("database/models.py")
+        assert "class RechargeRequest(Base)" in models
+        assert "class WithdrawalRequest(Base)" not in models
+        schema = _read("ops/db/migrate_schema.py")
+        assert '"recharge_requests"' in schema
+        assert '"withdrawal_requests"' not in schema
+        # عمودا white-label لم يعودا في المرآة الحية
+        pd_section = models[models.index("class PendingDeposit"):models.index("class RechargeRequest")]
+        assert "track_id = Column" not in pd_section
+        assert "expires_at = Column" not in pd_section
+        # down عكس كامل (عرف المشروع — يعيد الحالة السابقة)
+        down = _read("ops/db/migrations/0017_payment_provider_neutral.down.sql")
+        for fragment in (
+            "ALTER TABLE pending_deposits ADD COLUMN IF NOT EXISTS track_id",
+            "ALTER TABLE pending_deposits ADD COLUMN IF NOT EXISTS expires_at",
+            "CREATE TABLE IF NOT EXISTS withdrawal_requests",
+            "DROP TABLE IF EXISTS recharge_requests",
+        ):
+            assert fragment in down, f"0017 down missing: {fragment}"
+
+    def test_0018_fidelity_fx_rate_pinned(self):
+        """[V19 / PHASE_2 / D-4] عمود السعر المثبّت للرحلة — نمط 0016 حرفياً:
+        ADD COLUMN IF NOT EXISTS + مرآة حية (models.py) + لقطة مجمدة
+        (migrate_schema.py) + down عكس كامل."""
+        content = _read("ops/db/migrations/0018_fx_rate_pinned.sql")
+        for fragment in (
+            "ALTER TABLE pending_deposits ADD COLUMN IF NOT EXISTS fx_rate_pinned VARCHAR(32) NULL",
+        ):
+            assert fragment in content, f"0018 missing: {fragment}"
+        # لا معاملات داخل الملف (ADR-0014 — العدّاء يملكها)
+        for line in content.splitlines():
+            assert not TXN_STATEMENT_RE.match(line), \
+                f"0018 owns a transaction statement: {line!r}"
+        # المرآة الحية + اللقطة المجمدة
+        models = _read("database/models.py")
+        assert "fx_rate_pinned = Column(String(32), nullable=True)" in models
+        schema = _read("ops/db/migrate_schema.py")
+        assert '"fx_rate_pinned": _S' in schema
+        # down عكس كامل
+        down = _read("ops/db/migrations/0018_fx_rate_pinned.down.sql")
+        assert ("ALTER TABLE pending_deposits DROP COLUMN IF EXISTS "
+                "fx_rate_pinned") in down
+
     def test_runner_modules_have_no_third_party_imports(self):
         """العدّاء stdlib فقط (+ وحدات الرفيق المحلية migrate_schema/_verify)."""
-        allowed_local = {"migrate", "migrate_schema", "migrate_verify"}
+        allowed_local = {"migrate", "migrate_schema", "migrate_verify",
+                         "migrate_preflight"}  # [V18.1/F7] رفيق العدّاء الجديد
         for path in RUNNER_MODULES:
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -733,7 +816,7 @@ class TestSchemaSync:
     def test_expected_tables_constant_consistent(self):
         ms = self._load_migrate_schema()
         assert ms.EXPECTED_TABLES == set(ms.EXPECTED_SCHEMA)
-        assert len(ms.EXPECTED_TABLES) == 17  # [PLAN_TSA v2.0] +withdrawal_requests (0015 — PHASE_14 was 16)
+        assert len(ms.EXPECTED_TABLES) == 17  # [V18/PHASE_5] withdrawal→recharge (0017 — نفس العدد)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1037,3 +1120,207 @@ class TestDropLegacyGuard:
         assert "0001_auditing" in applied, applied
         assert "0002_financial_guards" in applied, applied
         assert "0003_types_and_indexes" in applied, applied
+
+
+# ── [V18.1/PHASE_F7/F7-6] حراس preflight + rebaseline — نفس عدة T12 ─────────
+
+class TestV181PreflightRebaseline:
+    """[V18.1/F7-6] بوابات تشغيلية لمسار الترحيل (شكوى ميدانية 8):
+    preflight يطبع الأعلام المطلوبة عند تعليق 0004 · rebaseline يرفض بلا
+    العلم الصريح وينجح به مع ختم applied_by · rebaseline على نسخة غير
+    مطبَّقة يرفض · سيناريو التعديل-بعد-التطبيق: رفض up ثم rebaseline ثم
+    up يمر. نفس عدة TestDropLegacyGuard._load_runner (فيك _run_psql)."""
+
+    def _load(self, monkeypatch, tmp_path, applied_versions=()):
+        """نفس عدة T12 — نسخة migrate.py طازجة بمخزن مؤقت وفيك psql."""
+        harness = TestDropLegacyGuard()
+        return harness._load_runner(
+            monkeypatch, tmp_path, applied_versions=applied_versions)
+
+    def test_v181_f76_1_preflight_prints_0004_flags(self, tmp_path,
+                                                    monkeypatch, capsys):
+        """[F7-6/1] 0004 معلق على قاعدة قائمة → preflight يطبع الأعلام
+        المطلوبة حرفياً + الأمر الجاهز للنسخ + حالة checksum — لا تخمين."""
+        mod, applied = self._load(monkeypatch, tmp_path,
+                                  applied_versions={"0001_auditing"})
+        rc = mod.main(["preflight"])
+        out = capsys.readouterr().out
+        assert rc == 2, f"باب الخروج: تدخل مطلوب — حصلنا {rc}"
+        assert "--confirm-drop-legacy" in out, out
+        assert "--force" in out, out
+        assert "ATTENTION: irreversible migration pending" in out, out
+        assert "0004_drop_legacy_tables" in out, out
+        assert "ready-to-copy command:" in out, out
+        assert "migrate.py up" in out, out
+        # قاعدة قائمة (ليست تثبيتاً جديداً) — لا يوصي بـ db_setup.sh
+        assert "EXISTING" in out, out
+
+    def test_v181_f76_2_preflight_fresh_install_recommends_db_setup(
+            self, tmp_path, monkeypatch, capsys):
+        """[F7-6/1-تممة] قاعدة فارغة (تثبيت جديد) → الأمر الجاهز هو
+        db_setup.sh حصراً (القاعدة الواحدة F7-4)."""
+        mod, _ = self._load(monkeypatch, tmp_path, applied_versions=())
+        mod.main(["preflight"])
+        out = capsys.readouterr().out
+        assert "EMPTY (fresh install path)" in out, out
+        assert "bash ops/db/db_setup.sh" in out, out
+
+    def test_v181_f76_2_rebaseline_requires_explicit_flag(self, tmp_path,
+                                                           monkeypatch,
+                                                           capsys):
+        """[F7-6/2] rebaseline بلا العلم الحرفي --i-verified-the-file يرفض
+        (exit 2) ولا يمس schema_migrations."""
+        mod, applied = self._load(
+            monkeypatch, tmp_path,
+            applied_versions={"0001_auditing", "0002_financial_guards"})
+        rc = mod.main(["rebaseline", "0002"])
+        err = capsys.readouterr().err
+        assert rc == 2, f"الرفض بلا العلم — حصلنا {rc}"
+        assert "REFUSAL" in err and "--i-verified-the-file" in err, err
+
+    def test_v181_f76_2b_rebaseline_with_flag_stamps_checksum_and_by(
+            self, tmp_path, monkeypatch, capsys):
+        """[F7-6/2] بالعلم الصريح: يُعيد ختم checksum للنسخة المطبَّقة
+        الواحدة ويوثّق applied_by — النجاح exit 0."""
+        mod, applied = self._load(
+            monkeypatch, tmp_path,
+            applied_versions={"0001_auditing", "0002_financial_guards"})
+        stamped = {}
+
+        def fake_psql(sql, tuples_only=False):
+            s = sql.strip()
+            if s.startswith("CREATE TABLE IF NOT EXISTS schema_migrations"):
+                return 0, "", ""
+            if "SELECT version, checksum" in s:
+                rows = [f"{m.key}|{m.checksum}|2026-01-01 00:00:00+00|100"
+                        for m in mod.discover_migrations()
+                        if m.key in applied]
+                return 0, "\n".join(rows), ""
+            if s.startswith("UPDATE schema_migrations SET checksum"):
+                stamped["sql"] = s
+                return 0, "", ""
+            return 0, "", ""
+
+        monkeypatch.setattr(mod, "_run_psql", fake_psql)
+        rc = mod.main(["rebaseline", "0002", "--i-verified-the-file"])
+        out = capsys.readouterr().out
+        assert rc == 0, f"بالتصريح الصريح يجب أن ينجح — حصلنا {rc}"
+        assert "rebased 0002_financial_guards" in out, out
+        # الختم يحدّث checksum + applied_by معاً (من أعاد ومتى)
+        assert "SET checksum" in stamped["sql"], stamped
+        assert "applied_by" in stamped["sql"], stamped
+        assert "rebaseline" in stamped["sql"], stamped
+
+    def test_v181_f76_3_rebaseline_pending_version_refuses(self, tmp_path,
+                                                            monkeypatch,
+                                                            capsys):
+        """[F7-6/3] rebaseline على نسخة غير مطبَّقة أصلاً يرفض — إعادة
+        الختم للمطبَّق حصراً (المعلق يُطبَّق بـ up)."""
+        mod, applied = self._load(monkeypatch, tmp_path,
+                                  applied_versions={"0001_auditing"})
+        rc = mod.main(["rebaseline", "0005", "--i-verified-the-file"])
+        err = capsys.readouterr().err
+        assert rc == 2, f"النسخة غير المطبَّقة تُرفض — حصلنا {rc}"
+        assert "NOT applied" in err or "not applied" in err, err
+
+    def test_v181_f76_4_tamper_then_rebaseline_then_up_passes(
+            self, tmp_path, monkeypatch, capsys):
+        """[F7-6/4 — سيناريو HOTFIX-BOOT-MIGRATIONS] تعديل ملف مترحَّل
+        مطبَّق: up يرفض (TAMPER REFUSAL) → rebaseline بالعلم → up يمر.
+        هذا هو المخرج الموثق الذي كان مفقوداً (إقفال تشغيلي كامل).
+
+        عدة خاصة (لا عدة T12): فيك psql هنا **يثبّت** الـ checksum المسجل
+        عند التحميل (عدّاد T12 يعيد حسابه من الملف فيخفي العبث) — التثبيت
+        هو ما تفعله القاعدة الحية فعلاً (السجل لا يتغير بتعديل الملف)."""
+        import importlib.util
+        mod_name = "migrate_v181_tamper_test"
+        spec = importlib.util.spec_from_file_location(
+            mod_name, ROOT / "ops" / "db" / "migrate.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[mod_name] = mod
+        spec.loader.exec_module(mod)
+        store = tmp_path / "migrations"
+        shutil.copytree(MIGRATIONS_DIR, store)
+        monkeypatch.setattr(mod, "MIGRATIONS_DIR", store)
+        monkeypatch.setattr(mod, "ENV_FILE", tmp_path / "no.env")
+        monkeypatch.setenv("POSTGRES_CONTAINER", "")
+        monkeypatch.setenv("POSTGRES_HOST", "localhost")
+        monkeypatch.setenv("POSTGRES_PORT", "5432")
+        monkeypatch.setenv("POSTGRES_USER", "postgres")
+        monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+        monkeypatch.setenv("POSTGRES_DB", "testdb")
+
+        applied_keys = {"0001_auditing", "0002_financial_guards",
+                        "0003_types_and_indexes", "0004_drop_legacy_tables"}
+        # لقطة الـ checksum المسجلة (كما ختمها التطبيق الأصلي) — لا تتغير
+        recorded = {m.key: m.checksum
+                    for m in mod.discover_migrations()
+                    if m.key in applied_keys}
+        # جدول المحاكاة: version → (checksum, rebased?)
+        table = {k: {"checksum": v, "rebased": False} for k, v in
+                 recorded.items()}
+        applied_set = set(applied_keys)
+
+        def fake_psql(sql, tuples_only=False):
+            s = sql.strip()
+            if s.startswith("CREATE TABLE IF NOT EXISTS schema_migrations"):
+                return 0, "", ""
+            if "SELECT version, checksum" in s:
+                rows = [f"{k}|{table[k]['checksum']}|"
+                        "2026-01-01 00:00:00+00|100" for k in sorted(table)]
+                return 0, "\n".join(rows), ""
+            if "SELECT table_name FROM information_schema.tables" in s:
+                return 0, "", ""
+            if s.startswith("BEGIN;"):
+                import re as _re
+                mm = _re.search(r"VALUES \('(\d{4}_[a-z0-9_]+)', "
+                                r"'([0-9a-f]{64})'", s)
+                if mm:
+                    applied_set.add(mm.group(1))
+                    table[mm.group(1)] = {"checksum": mm.group(2),
+                                          "rebased": False}
+                return 0, "", ""
+            if s.startswith("UPDATE schema_migrations SET duration_ms"):
+                return 0, "", ""
+            if s.startswith("UPDATE schema_migrations SET checksum"):
+                import re as _re
+                mm = _re.search(r"checksum = '([0-9a-f]{64})'", s)
+                mv = _re.search(r"version = '(\d{4}_[a-z0-9_]+)'", s)
+                if mm and mv:
+                    table[mv.group(1)]["checksum"] = mm.group(1)
+                    table[mv.group(1)]["rebased"] = True
+                return 0, "", ""
+            return 0, "", ""
+
+        monkeypatch.setattr(mod, "_run_psql", fake_psql)
+
+        # عدّل ملفاً مطبَّقاً (نمط hotfix بعد التطبيق) — checksum الملف يتغير
+        target = store / "0002_financial_guards.sql"
+        target.write_text(
+            target.read_text(encoding="utf-8")
+            + "\n-- post-apply hotfix edit (V18.1/F7-6 scenario)\n",
+            encoding="utf-8")
+
+        # 1) up يرفض بـ TAMPER (السجل ≠ الملف — exit 2)
+        rc = mod.main(["up", "--confirm-drop-legacy", "--force", "--yes"])
+        err = capsys.readouterr().err
+        assert rc == 2, f"TAMPER REFUSAL متوقع — حصلنا {rc}"
+        assert "TAMPER REFUSAL" in err, err
+        assert "0002_financial_guards was modified" in err, err
+
+        # 2) rebaseline بلا العلم يرفض أيضاً (البوابة المزدوجة)
+        rc = mod.main(["rebaseline", "0002"])
+        assert rc == 2
+
+        # 3) rebaseline بالتصريح الصريح يفك القفل (ختم جديد + applied_by)
+        rc = mod.main(["rebaseline", "0002", "--i-verified-the-file"])
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert table["0002_financial_guards"]["rebased"] is True
+
+        # 4) up يمر الآن (البقية المعلقة تطبَّق بلا رفض)
+        rc = mod.main(["up", "--confirm-drop-legacy", "--force", "--yes"])
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert "0005_aluu_provider" in applied_set, (
+            "السلسلة أكملت بعد فك القفل")

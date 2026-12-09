@@ -45,6 +45,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from migrate_schema import AUX_TABLES, EXPECTED_TABLES  # noqa: E402
 
+# [V18.1/PHASE_F7/F7-3] وجه العلم الإلزامي الحرفي لأمر rebaseline — اسم
+# صريح لا لبس فيه (التصريح بأن الملف المعدّل فُحص يدوياً).
+REBASELINE_FLAG_DEST = "--i-verified-the-file"
+
 MIGRATIONS_DIR = SCRIPT_DIR / "migrations"
 # [Phase B / PLAN_V4 §Step B.2] OPS_ENV seam — mirrors the shell scripts:
 # an explicit OPS_ENV wins; the default resolves to the repo-root .env two
@@ -541,6 +545,21 @@ def build_parser() -> argparse.ArgumentParser:
     down.add_argument("count", type=int, nargs="?", default=1)
     mk("baseline", "stamp 0001..0003 on an existing pre-v3 production DB")
     mk("verify", "drift check (exit 0 clean / 1 drift)")
+    # [V18.1/PHASE_F7] preflight: تقرير واحد جاهز للنسخ (الأعلام المطلوبة
+    # + الأمر الصحيح + حالة checksum + verify) — باب خروج 0/2 صريح.
+    mk("preflight", "[V18.1/F7-2] one report: pending/0004 flags/checksums/"
+                     "the exact command to run/verify — exit 0 clean, "
+                     "2 needs operator attention")
+    # [V18.1/PHASE_F7] rebaseline: فك قفل checksum الموثّق بعد تصريح صريح
+    reb = mk("rebaseline", "[V18.1/F7-3] re-stamp the checksum of ONE "
+                            "APPLIED migration after a deliberate "
+                            "post-apply file edit (unlocks TAMPER REFUSAL)")
+    reb.add_argument("version", help="e.g. 0010 (must be APPLIED)")
+    reb.add_argument(REBASELINE_FLAG_DEST, action="store_true",
+                     required=False,
+                     help="explicit operator attestation that the modified "
+                          "file was manually verified — without it the "
+                          "command refuses")
     return parser
 
 
@@ -554,6 +573,19 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return EXIT_ERROR
     try:
+        # [V18.1/PHASE_F7] الأمران الجديدان عبر الوحدة الشقيقة (استيراد
+        # كسول بنمط migrate_verify — الفصل احتراماً لحد الـ500 سطر).
+        if args.command in ("preflight", "rebaseline"):
+            import migrate_preflight
+            from migrate_preflight import (
+                cmd_preflight, cmd_rebaseline)
+            # تمرير الوحدة المستدعية صراحةً (تعمل رقع اختبار T12 على
+            # النسخة المحمّلة نفسها — monkeypatch على main() يصل للأوامر)
+            migrate_preflight.set_caller(sys.modules[__name__])
+            ensure_bookkeeping_table()  # IF NOT EXISTS, every invocation
+            if args.command == "preflight":
+                return cmd_preflight(args)
+            return cmd_rebaseline(args)
         ensure_bookkeeping_table()  # IF NOT EXISTS, every invocation
         if args.command == "status":
             return cmd_status(args)

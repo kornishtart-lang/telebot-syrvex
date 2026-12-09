@@ -32,7 +32,9 @@ from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import PendingDeposit, PaymentMethod
-from database.constants import DepositStatus
+from database.constants import DepositStatus, PROVIDER_DISPLAY_NAMES
+from database.repositories.tsa_deposits_repository import extract_tx_from_marker
+from sqlalchemy.exc import IntegrityError
 
 logger = logging.getLogger(__name__)
 
@@ -75,20 +77,104 @@ class WalletRepository:
             await session.execute(stmt)
             await session.commit()
 
-    async def process_deposit_approval(self, deposit_id: int, final_amount_cents: int, admin_id: int, session: Optional[AsyncSession] = None) -> Tuple[bool, str]:
-        """الموافقة على طلب شحن الرصيد وإضافة المبلغ لمحفظة المستخدم"""
+    # [V19/PHASE_1/D-1] المزوّدات ذات قدرة find_tx — اعتمادها يتطلب رقم
+    # العملية صراحة (يُسأل عنه الأدمن قبل الاعتماد؛ زر التخطي الصريح مسموح
+    # لكنه موسوم غير موصى به). manual البحت يبقى بلا رقم — R13.
+    TSA_FIND_PROVIDERS = frozenset({"tsa_sham", "tsa_syriatel"})
+
+    async def process_deposit_approval(
+        self, deposit_id: int, final_amount_cents: int, admin_id: int,
+        tx_ref: str = "", allow_no_tx: bool = False,
+        session: Optional[AsyncSession] = None,
+    ) -> Tuple[bool, str]:
+        """الموافقة على طلب شحن الرصيد وإضافة المبلغ لمحفظة المستخدم
+
+        [TH-1-FIX / V16-SURGICAL] مطالبة ذرية للحالة أولاً (نمط V9-FIN-1
+        الذي أثبت أمانه حتى على SQLite): UPDATE شرطي PENDING→COMPLETED —
+        الفائز الوحيد يقيّد الرصيد؛ rowcount=0 → الصف حُسم مسبقاً (كان
+        سباق اعتمادَي أدمن يعيدان «نجاح» كليهما والرصيد يزيد مرة — برهان A).
+        **تسجيل ``external_tx_id``** المستخرج من علامة القناة (TSAV|/TXTRY|)
+        في نفس المطالبة: كان المسار الإداري يسجل الحالة بلا مرجع قط فكان
+        فحص الازدواج ``find_completed_deposit_by_tx`` أعمى عنه → اعتماد صف
+        TSAV ثم إعادة تقديم نفس العملية كان يقيّد الرصيد **مرتين**
+        (برهان F1/TH-1) ورفض الأدمن كان يُتجاوز بإعادة التقديم (برهان D).
+        الفهرس الفريد الجزئي على external_tx_id يظل خط الدفاع الأخير
+        (IntegrityError → رسالة ازدواج صريحة لا رفع).
+
+        [V19/PHASE_1/D-1 — إغلاق B-2 نهائياً] ثلاث حصنات جديدة فوق TH-1:
+          1. ``tx_ref`` صريح من الأدمن (زر «اعتماد برقم العملية») يُسجّل
+             في external_tx_id — الاعتماد بلا علامة كان يثبّت NULL فيسجل
+             نفس التحويل مرتين (اعتماد صورة + تحقق تلقائي لاحق).
+          2. فحص الازدواج ``find_completed_deposit_by_tx`` **داخل معاملة
+             الاعتماد** (كان في المسار التلقائي فقط): الرقم مقيّد بصف آخر
+             → رفض صريح «⚠️ هذه العملية مقيّدة أصلاً بالإيداع #N».
+          3. صفوف المزوّدين ذوي قدرة find_tx (tsa_sham/tsa_syriatel)
+             بلا رقم صريح وبلا تخطٍّ صريح من الأدمن → رفض الاعتماد
+             (يلزم الرقم أو زر ⏭ غير الموصى به)."""
         _session = session
         should_commit = False
         if _session is None:
             _session = self.db.AsyncSessionLocal()
             should_commit = True
+        tx_ref = str(tx_ref or "").strip()[:128]
 
         try:
-            stmt = select(PendingDeposit).where(PendingDeposit.id == int(deposit_id)).with_for_update()
+            # قراءة الصف (بلا قفل: القفل الحقيقي في مطالبة الحالة أدناه) —
+            # user_id/العلامة ثابتان لا يتغيران أثناء السباق.
+            stmt = select(PendingDeposit).where(PendingDeposit.id == int(deposit_id))
             res = await _session.execute(stmt)
             deposit = res.scalar_one_or_none()
             if not deposit or deposit.status != DepositStatus.PENDING:
-                # [CRIT-01 FIX] rollback صريح قبل الخروج لتحرير القفل
+                # [CRIT-01 FIX] rollback صريح قبل الخروج لتحرير الجلسة
+                if should_commit:
+                    await _session.rollback()
+                return False, "طلب الشحن غير موجود أو تم معالجته مسبقاً."
+
+            marker_tx = extract_tx_from_marker(deposit.admin_message)
+            effective_tx = tx_ref or marker_tx
+
+            # ── [V19/PHASE_1/D-1-حصنة 3] مزوّد find_tx بلا رقم → رفض
+            # (يستثنيه تخطٍّ الأدمن الصريح allow_no_tx — «غير موصى به»).
+            # يسري بغض النظر عن الصورة: سيناريو B-2 نفسه هو صف TSA بصورة
+            # بلا علامة (تحويل يدوي من الرحلة التلقائية) كان يُعتمد بلا رقم.
+            provider_name = str(getattr(deposit, "provider", "") or "")
+            if (provider_name in self.TSA_FIND_PROVIDERS
+                    and not effective_tx and not allow_no_tx):
+                if should_commit:
+                    await _session.rollback()
+                return False, (
+                    "اعتماد إيداع " + provider_name + " يتطلب رقم العملية "
+                    "من الإيصال — استخدم «اعتماد برقم العملية» أو ⏭ التخطي"
+                    " الصريح (غير موصى به).")
+
+            # ── [V19/PHASE_1/D-1-حصنة 2] فحص الازدواج داخل المعاملة:
+            # الرقم مقيّد بصف آخر (أي حالة) → رفض بتنبيه صريح بالرقم المعني
+            if effective_tx:
+                dup_stmt = (select(PendingDeposit.id)
+                            .where(PendingDeposit.external_tx_id == effective_tx,
+                                   PendingDeposit.id != int(deposit_id))
+                            .limit(1))
+                dup_row = (await _session.execute(dup_stmt)).scalar_one_or_none()
+                if dup_row is not None:
+                    if should_commit:
+                        await _session.rollback()
+                    return False, (
+                        f"⚠️ هذه العملية مقيّدة أصلاً بالإيداع #{dup_row} — "
+                        "ازدواج مرفوض.")
+
+            # ── مطالبة ذرية: الفائز الوحيد يكمل (rowcount=0 = خسر السباق)
+            claim = (update(PendingDeposit)
+                     .where(PendingDeposit.id == int(deposit_id),
+                            PendingDeposit.status == DepositStatus.PENDING)
+                     .values(status=DepositStatus.COMPLETED,
+                             processed_at=func.now(),
+                             admin_id=int(admin_id),
+                             final_amount_cents=int(final_amount_cents),
+                             external_tx_id=(str(effective_tx)[:128]
+                                             if effective_tx else None))
+                     .execution_options(synchronize_session=False))
+            claim_res = await _session.execute(claim)
+            if claim_res.rowcount == 0:
                 if should_commit:
                     await _session.rollback()
                 return False, "طلب الشحن غير موجود أو تم معالجته مسبقاً."
@@ -104,22 +190,18 @@ class WalletRepository:
             )
 
             if not success:
-                # [CRIT-01 FIX] rollback صريح عند فشل تحديث الرصيد
+                # [CRIT-01 FIX] rollback صريح عند فشل تحديث الرصيد (يفك المطالبة)
                 if should_commit:
                     await _session.rollback()
                 return False, f"فشل تحديث الرصيد: {result}"
-
-            deposit.status = DepositStatus.COMPLETED
-            deposit.processed_at = func.now()
-            deposit.admin_id = admin_id
-            deposit.final_amount_cents = final_amount_cents
 
             await self.db.add_audit_log(
                 admin_id=int(admin_id),
                 action="DEPOSIT_APPROVAL",
                 target_type="DEPOSIT",
                 target_id=str(deposit_id),
-                details=f"المبلغ المعتمد: {final_amount_cents}",
+                details=(f"المبلغ المعتمد: {final_amount_cents}"
+                         + (f" | المرجع: {tx_ref}" if tx_ref else "")),
                 session=_session
             )
             if should_commit:
@@ -128,6 +210,12 @@ class WalletRepository:
             # ملاحظة: توزيع عمولة الإحالة يتم في wallet handler بعد هذا الاستدعاء
             # لأن الـ bot object متاح هناك فقط (لإرسال الإشعارات)
             return True, "تمت الموافقة على طلب الشحن بنجاح."
+        except IntegrityError:
+            # [TH-1-FIX] فهرس external_tx_id الفريد: نفس العملية اكتملت في صف
+            # آخر (webhook/تحقق تلقائي/أدمن آخر) — ازدواج ممنوع صراحة.
+            if should_commit:
+                await _session.rollback()
+            return False, "رقم العملية مستخدم في إيداع مكتمل آخر — ازدواج مرفوض."
         except Exception as e:
             # [CRIT-01 FIX] rollback صريح عند أي استثناء غير متوقع
             logger.error(f"خطأ في process_deposit_approval (deposit_id={deposit_id}): {e}")
@@ -139,25 +227,39 @@ class WalletRepository:
                 await _session.close()
 
     async def process_deposit_rejection(self, deposit_id: int, admin_id: int, reason: str) -> Tuple[bool, str]:
-        """رفض طلب شحن الرصيد"""
-        async with self.db.get_session() as session:  # 
-            stmt = select(PendingDeposit).where(PendingDeposit.id == int(deposit_id)).with_for_update()
-            res = await session.execute(stmt)
-            deposit = res.scalar_one_or_none()
+        """رفض طلب شحن الرصيد
+
+        [TH-1b-FIX] نفس مطالبة الحالة الذرية + تسجيل ``external_tx_id`` من
+        علامة القناة **قبل** استبدال admin_message بسبب الرفض — كان الرفض لا
+        يسجل المرجع فكان المستخدم يعيد تقديم نفس العملية فينجح التحقق ويقيّد
+        الرصيد متجاوزاً قرار الأدمن (برهان D: رفض → إعادة تقديم → COMPLETED)."""
+        async with self.db.get_session() as session:  #
+            stmt = select(PendingDeposit).where(PendingDeposit.id == int(deposit_id))
+            deposit = (await session.execute(stmt)).scalar_one_or_none()
             if not deposit or deposit.status != DepositStatus.PENDING:
                 return False, "طلب الشحن غير موجود أو تم معالجته مسبقاً."
 
-            deposit.status = DepositStatus.REJECTED
-            deposit.processed_at = func.now()
-            deposit.admin_id = admin_id
-            deposit.admin_message = reason
+            tx_ref = extract_tx_from_marker(deposit.admin_message)
+            claim = (update(PendingDeposit)
+                     .where(PendingDeposit.id == int(deposit_id),
+                            PendingDeposit.status == DepositStatus.PENDING)
+                     .values(status=DepositStatus.REJECTED,
+                             processed_at=func.now(),
+                             admin_id=admin_id,
+                             admin_message=str(reason)[:500],
+                             external_tx_id=(str(tx_ref)[:128] if tx_ref else None))
+                     .execution_options(synchronize_session=False))
+            claim_res = await session.execute(claim)
+            if claim_res.rowcount == 0:
+                return False, "طلب الشحن غير موجود أو تم معالجته مسبقاً."
 
             await self.db.add_audit_log(
                 admin_id=int(admin_id),
                 action="DEPOSIT_REJECTION",
                 target_type="DEPOSIT",
                 target_id=str(deposit_id),
-                details=f"السبب: {reason}",
+                details=(f"السبب: {reason}"
+                         + (f" | المرجع: {tx_ref}" if tx_ref else "")),
                 session=session
             )
             await session.commit()
@@ -182,6 +284,12 @@ class WalletRepository:
         اليدوي والتلقائي على نفس الصف (C-2/R-17). الفهرس الفريد الجزئي +
         إعادة الفحص هما خط الدفاع الأخير ضد الائتمان المزدوج تحت أي سباق.
         IntegrityError على الفهرس الفريد = خسر سباق القيد → rollback → DUP سليم.
+
+        [TH-3-FIX] المطالبة صارت ذرية بشرط الحالة (UPDATE شرطي PENDING→
+        COMPLETED + rowcount) — على SQLite حيث with_for_update لا قيمة له
+        كان ائتمانان متزامنان بنفس العملية يعبران إعادة الفحص كليهما (كلٌّ
+        يقرأ PENDING قبل تثبيت الآخر) فيقع قيدان في الدفاتر ورصيد واحد
+        (برهان B). الفائز بالمطالبة وحده يقيّد.
         """
         from sqlalchemy.exc import IntegrityError
         from sqlalchemy.exc import PendingRollbackError
@@ -198,11 +306,17 @@ class WalletRepository:
                 return False, "DUPLICATE_OR_PROCESSED"
 
             from services.wallet_service import wallet_service
+            # [V20-P4/D-9 — بلاغ C6] السبب يُكتب بالاسم الودّي للمزوّد —
+            # كود المزوّد الخام (tsa_sham/tsa_syriatel) كان يُخزَّن في
+            # بيانات الزبون فيظهر في «معاملاتي» ككود تقني.
+            provider_display = PROVIDER_DISPLAY_NAMES.get(
+                str(provider), str(provider))
             success, result = await wallet_service.update_balance(
                 target_uid=deposit.user_id,
                 delta_cents=int(final_amount_cents),
                 log_type="DEPOSIT_APPROVED",
-                reason=f"إيداع تلقائي {provider} (عملية #{tx_id})",
+                reason=(f"إيداع تلقائي {provider_display} "
+                        f"(عملية #{tx_id})"),
                 op_admin_id=None,
                 session=session,
             )
@@ -210,12 +324,24 @@ class WalletRepository:
                 await session.rollback()
                 return False, f"فشل تحديث الرصيد: {result}"
 
-            deposit.status = DepositStatus.COMPLETED
-            deposit.processed_at = func.now()
-            deposit.admin_id = None
-            deposit.final_amount_cents = int(final_amount_cents)
-            deposit.external_tx_id = str(tx_id)[:128]
-            deposit.provider = str(provider)[:32]
+            # ── [TH-3-FIX] مطالبة ذرية بعد رصيد كافٍ: الفائز وحده يكمل —
+            # الخاسر (rowcount=0) يُلغي رسالته بالكامل (الرصيد يدور في نفس
+            # المعاملة فلا يُلمس قط). تسجيل external_tx_id هنا يجعل فحص
+            # الازدواج يرى المسار التلقائي أيضاً.
+            claim = (update(PendingDeposit)
+                     .where(PendingDeposit.id == int(deposit_id),
+                            PendingDeposit.status == DepositStatus.PENDING)
+                     .values(status=DepositStatus.COMPLETED,
+                             processed_at=func.now(),
+                             admin_id=None,
+                             final_amount_cents=int(final_amount_cents),
+                             external_tx_id=str(tx_id)[:128],
+                             provider=str(provider)[:32])
+                     .execution_options(synchronize_session=False))
+            claim_res = await session.execute(claim)
+            if claim_res.rowcount == 0:
+                await session.rollback()
+                return False, "DUPLICATE_OR_PROCESSED"
             if raw_amount_text is not None:
                 deposit.raw_amount_text = str(raw_amount_text)[:32]
             if fx_rate_used is not None:

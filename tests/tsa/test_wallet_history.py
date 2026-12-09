@@ -6,7 +6,6 @@ PENDING بشارة + صلاحية الكريبتو + إعادة عرض العن�
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 from database.manager import db_manager
@@ -120,25 +119,20 @@ async def test_pagination_page_two():
     assert len(rows2) == 1 and pages2 == 2
 
 
-async def test_my_deposits_pending_badge_and_crypto_address_redisplay():
-    """إيداعاتي: PENDING بشارة «قيد المعالجة» + إعادة عرض crypto_address من
-    الصف مع المدة المتبقية (C-4/D-4 — بلا نداء جديد للمزوّد)."""
+async def test_my_deposits_pending_badge():
+    """إيداعاتي: PENDING بشارة «قيد المعالجة». [V18/PHASE_5] إعادة عرض عنوان
+    الكريبتو وصلاحيته حُذفت مع عمودي white-label (0017) — لا عناوين مؤقتة."""
     async with db_manager.get_session() as session:
         session.add(User(telegram_id=915, username="h5", balance=0))
         await session.commit()
-    dep = await db_manager.get_or_create_auto_deposit(
-        user_id=915, provider="tsa_crypto", amount_cents=1000,
-        method_name="USDT", currency="USDT", raw_amount_text="10")
-    await db_manager.mark_crypto_fields(
-        dep.id, "TRK-H", "0xSHOWADDR", datetime.now(timezone.utc) +
-        timedelta(minutes=40, seconds=30), "10")
+    await db_manager.get_or_create_auto_deposit(
+        user_id=915, provider="apisyria_usdt_trc20", amount_cents=1000,
+        method_name="USDT-TRC20", currency="USDT", raw_amount_text="10")
     user = MagicMock(telegram_id=915, language="ar")
     cb = Cb()
     await wh.my_deposits_screen(cb, user)
     text = _edited_text(cb)
     assert "قيد المعالجة" in text
-    assert "0xSHOWADDR" in text           # إعادة العرض من الصف
-    assert "دقيقة أخرى" in text            # المدة المتبقية (≈40 مع هامش جري الساعة)
 
 
 async def test_my_deposits_completed_history():

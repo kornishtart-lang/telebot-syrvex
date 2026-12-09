@@ -33,7 +33,6 @@ from services.deposit_auto_service import (
     OUTCOME_REJECTED_CHECK,
     OUTCOME_SHADOW,
     OUTCOME_UPSTREAM,
-    apply_crypto_webhook,
 )
 from tests.tsa.conftest import make_client
 
@@ -455,22 +454,27 @@ async def test_23_shadow_no_credit_channel_verify_ok(monkeypatch):
 
 # ── 24: حارس المحاولات ──────────────────────────────────────────────────────
 
-async def test_24_rate_guard_seventh_blocked(monkeypatch):
+async def test_24_rate_guard_twentyfirst_blocked(monkeypatch):
+    """[V18.1/F3-5/5 — تحديث التوقع بإسناد استبدال A-3 وقرار المالك F-O7
+    من خطة V18.1، ليس تمريراً لفشل] الحد رفع من 6 إلى 20 محاولة/ساعة +
+    الحجز يعيد نتيجة USER_LIMITED المستقلة (كانت RATE_LIMITED الموحية
+    بعطل الخدمة) بالوقت المتبقي الحقيقي لا 3600 المصلّبة."""
     await set_kv(monkeypatch, {"tsa_shadow_mode": "false", "dollar_rate": "1250000"})
+    from services.deposit_auto_service import OUTCOME_USER_LIMITED
     from utils import rate_limiter
-    # نافذة داخلية فارغة — عدّاد الذاكرة يمنع السابعة (6/ساعة)
+    # نافذة داخلية فارغة — عدّاد الذاكرة يمنع الحادية والعشرين (20/ساعة)
     rate_limiter._in_memory_store.clear()
     user = await make_user(520)
     dep = await make_deposit(user.telegram_id)
     client = make_client(sham_handler())
     outcomes = []
-    for i in range(7):
+    for i in range(21):
         dep = await make_deposit(user.telegram_id)
         res = await das.verify_and_credit(dep, f"G{i}", user, bot=None,
                                           client=client)
         outcomes.append(res.outcome)
-    assert outcomes[:6] == [OUTCOME_COMPLETED] * 6
-    assert outcomes[6] == OUTCOME_RATE_LIMITED   # السابعة محجوبة
+    assert outcomes[:20] == [OUTCOME_COMPLETED] * 20
+    assert outcomes[20] == OUTCOME_USER_LIMITED   # الحادية والعشرون محجوبة
     rate_limiter._in_memory_store.clear()
 
 
@@ -552,43 +556,5 @@ async def test_36_abandoned_hygiene_48h(monkeypatch):
         assert row.status == DepositStatus.REJECTED
 
 
-# ── PHASE_16: apply_crypto_webhook (§13-5 داخلياً هنا للبذرة) ───────────────
-
-async def test_webhook_paid_credits_received_amount(monkeypatch):
-    await set_kv(monkeypatch, {})
-    user = await make_user(526)
-    dep = await make_deposit(user.telegram_id)
-
-    async def _mark(track):
-        from sqlalchemy import update
-        async with db_manager.get_session() as session:
-            await session.execute(
-                update(PendingDeposit).where(PendingDeposit.id == dep.id)
-                .values(track_id=track))
-            await session.commit()
-    await _mark("TRK1")
-    res = await apply_crypto_webhook(dep, "Paid", "9.50", "TRK1", bot=None)
-    assert res.outcome == OUTCOME_COMPLETED
-    assert res.final_cents == 950        # received_amount لا amount (§4.3)
-
-
-async def test_webhook_underpaid_no_credit(monkeypatch):
-    await set_kv(monkeypatch, {})
-    user = await make_user(527)
-    dep = await make_deposit(user.telegram_id)
-    res = await apply_crypto_webhook(dep, "Underpaid", "5", "TRK2", bot=FakeBot())
-    assert res.outcome == "UNDERPAID"
-    async with db_manager.get_session() as session:
-        row = await session.get(PendingDeposit, dep.id)
-        assert row.status == DepositStatus.PENDING
-
-
-async def test_webhook_refunded_rejects(monkeypatch):
-    await set_kv(monkeypatch, {})
-    user = await make_user(528)
-    dep = await make_deposit(user.telegram_id)
-    res = await apply_crypto_webhook(dep, "Refunded", "5", "TRK3", bot=None)
-    assert res.outcome == "REFUNDED"
-    async with db_manager.get_session() as session:
-        row = await session.get(PendingDeposit, dep.id)
-        assert row.status == DepositStatus.REJECTED
+# [V18 / PHASE_4 / D-7] قسم PHASE_16 (حراس apply_crypto_webhook)
+# حُذف مع الويبهوك — حراس رحلة TXID الجديدة في tests/payments/.

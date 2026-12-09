@@ -70,19 +70,18 @@ from scheduler.smm_jobs import monitor_smm_balance
 #   tsa_reconcile_pending (60ث · 0x75A1) مصالحة المعلقة — ضمانة الملاذ الأخير
 #   tsa_health_check (30د · 0x75A3) فشلان متتاليان → WARNING · 403 → CRITICAL
 #   tsa_balance_monitor (60د · 0x75A4) رصيدا الاستقبال + عتبة التحوير
-#   tsa_crypto_expire (60ث · 0x75A2) انتهاء صلاحية عناوين الكريبتو
-#   tsa_webhook_heartbeat (15د · 0x75A5) صمت الـwebhook مع معلقين → WARNING
+# [V18 / PHASE_4 / D-7] مهمتا الكريبتو (0x75A2) ونبض الويبهوك (0x75A5)
+# حُذفتا مع الميزة وwhite-label — تبقى 3 مهام فقط (لا إعادة
+# ترقيم العائلة — عرف D15).
 from scheduler.tsa_jobs import (
-    expire_tsa_crypto_addresses,
+    hygiene_journeys,
     monitor_tsa_balances,
     reconcile_pending_tsa_deposits,
     watch_tsa_health,
-    watch_tsa_webhook_heartbeat,
 )
-# [PLAN_TSA v2.0 / PHASE_18] مهام طابور السحب (ADR-0025):
-#   tsa_payout_process (60ث · 0x75A6) معالجة PENDING المنتهية نافذتها
-#   tsa_payout_stale (60ث · 0x75A7) كاشف العالق (>10 دقائق → حسم موثق)
-from scheduler.payout_jobs import tsa_payout_process, tsa_payout_stale
+# [V18 / PHASE_1 / O-1] مهام طابور السحب (tsa_payout_process/tsa_payout_stale
+# · أقفال advisory 0x75A6/0x75A7) حُذفت نهائياً مع ميزة السحب — لا تُعاد
+# ترقيمة بقية عائلة 0x75Ax المحجوزة (هوية القفل = قيمته لا موقعه).
 
 logger = logging.getLogger("scheduler")
 
@@ -245,15 +244,24 @@ def register_all_jobs(scheduler: AsyncIOScheduler, bot: Bot) -> None:
         max_instances=1, coalesce=True, misfire_grace_time=300,
     )
 
-    # [PLAN_TSA v2.0 / PHASE_15+16 — 15-د-5 / 16-6] مهام TSA الخمس (معرفات
-    # وأزمنة عقود §11 + أقفال advisory عائلة 0x75Ax/D15 داخل كل مهمة —
-    # معيار البيت: max_instances=1 · coalesce=True · misfire_grace_time=300).
-    # الظل الافتراضي: الأعلام كلها false فلا تغيير سلوكي حتى التفعيل (T0).
+    # [PLAN_TSA v2.0 / PHASE_15+16] مهام TSA الثلاث الباقية [V18/PHASE_4:
+    # انتهاء الكريبتو 0x75A2 ونبض الويبهوك 0x75A5 حُذفتا مع white-label]
+    # (معرفات وأزمنة عقود §11 + أقفال advisory عائلة 0x75Ax/D15 داخل كل
+    # مهمة — معيار البيت: max_instances=1 · coalesce=True ·
+    # misfire_grace_time=300). الظل الافتراضي: الأعلام كلها false.
     scheduler.add_job(
         reconcile_pending_tsa_deposits, 'interval', seconds=60, args=[bot],
         id="tsa_reconcile_pending",
         max_instances=1, coalesce=True, misfire_grace_time=300,
     )
+
+    # [V19/PHASE_3/D-6] نظافة رحلات الإيداع المهجورة كل 5 دقائق (بلا علامة
+    # + عمر >30 دقيقة → إغلاق نظامياً abandoned_ttl) — ضمانة الملاذ الأخير
+    # لمن غادر بلا أي زر؛ الإغلاق عند مخارج الرحلة يسبقها عادة.
+    scheduler.add_job(
+        hygiene_journeys, 'interval', minutes=5, args=[bot],
+        id="tsa_hygiene_journeys",
+        max_instances=1, coalesce=True, misfire_grace_time=300)
     scheduler.add_job(
         watch_tsa_health, 'interval', minutes=30, args=[bot],
         id="tsa_health_check",
@@ -264,29 +272,7 @@ def register_all_jobs(scheduler: AsyncIOScheduler, bot: Bot) -> None:
         id="tsa_balance_monitor",
         max_instances=1, coalesce=True, misfire_grace_time=300,
     )
-    scheduler.add_job(
-        expire_tsa_crypto_addresses, 'interval', seconds=60, args=[bot],
-        id="tsa_crypto_expire",
-        max_instances=1, coalesce=True, misfire_grace_time=300,
-    )
-    scheduler.add_job(
-        watch_tsa_webhook_heartbeat, 'interval', minutes=15, args=[bot],
-        id="tsa_webhook_heartbeat",
-        max_instances=1, coalesce=True, misfire_grace_time=300,
-    )
 
-    # [PLAN_TSA v2.0 / PHASE_18 — 18-ح] مهام طابور السحب (ADR-0025 · عائلة
-    # advisory 0x75A6/0x75A7 — D15).
-    scheduler.add_job(
-        tsa_payout_process, 'interval', seconds=60, args=[bot],
-        id="tsa_payout_process",
-        max_instances=1, coalesce=True, misfire_grace_time=300,
-    )
-    scheduler.add_job(
-        tsa_payout_stale, 'interval', seconds=60, args=[bot],
-        id="tsa_payout_stale",
-        max_instances=1, coalesce=True, misfire_grace_time=300,
-    )
 
 
 __all__ = [

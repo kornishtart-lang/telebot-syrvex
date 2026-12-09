@@ -156,4 +156,72 @@ def reset_in_memory_store() -> None:
     _in_memory_store.clear()
 
 
-__all__ = ["check_rate_limit", "reset_in_memory_store"]
+async def _retry_after_in_memory(key: str, window_seconds: int) -> int | None:
+    """Seconds until the oldest member of the in-memory window frees up.
+
+    Returns None if the key is unknown (caller decides the fallback).
+    """
+    async with _in_memory_lock:
+        bucket = _in_memory_store.get(key)
+        if not bucket:
+            return None
+        now = time.time()
+        cutoff = now - window_seconds
+        live = [t for t in bucket if t > cutoff]
+        if not live:
+            return 0
+        oldest = min(live)
+        remaining = int(oldest + window_seconds - now)
+        return max(0, remaining)
+
+
+async def _retry_after_redis(redis, key: str, window_seconds: int) -> int | None:
+    """Seconds until the oldest member of the Redis sorted-set frees up.
+
+    ZRANGEBYSCORE with limit 1 returns the oldest live member; its score
+    plus window is the release time. Returns None if the key is missing.
+    """
+    now = time.time()
+    try:
+        oldest = await redis.zrangebyscore(
+            key, now - window_seconds, "+inf", start=0, num=1, withscores=True)
+    except Exception:  # pragma: no cover — FakeRedis lacking sorted-set
+        raise
+    if not oldest:
+        return 0
+    _, score = oldest[0]
+    remaining = int(score + window_seconds - now)
+    return max(0, remaining)
+
+
+async def retry_after_seconds(key: str, window_seconds: int) -> int:
+    """[V18.1/F3-2 — استبدال A-3] الثواني الفعلية حتى تحرر أقدم عنصر في
+    نافذة الحارس المنزلقة (0 إن لم يكن المفتاح محدوداً).
+
+    كان المحرك يعرض 3600 مصلّبة (حجم النافذة كاملاً) فيرى المستخدم ساعة
+    كاملة ولو بقي 40 ثانية. هنا: Redis أولاً (أقدم عضو في الـ sorted-set)
+    ثم الاحتياط الذاكري (نظيره) — ومسار الفشل يعيد تقديراً متحفظاً 60
+    لا 3600 أبداً.
+    """
+    redis = _get_redis_client()
+    if redis is not None:
+        try:
+            return await _retry_after_redis(redis, key, window_seconds)
+        except AttributeError:
+            # FakeRedis in tests lacks sorted-set methods — fall through.
+            logger.debug(
+                "Redis client lacks sorted-set methods for retry_after (%s); "
+                "using in-memory fallback", key)
+        except Exception as e:
+            logger.warning(
+                "Redis retry_after check failed (%s); using in-memory fallback",
+                e)
+    try:
+        return await _retry_after_in_memory(key, window_seconds) or 0
+    except Exception as e:
+        logger.error(
+            "In-memory retry_after check failed (%s); conservative 60s", e)
+        return 60  # تقدير متحفظ — لا 3600 أبداً
+
+
+__all__ = ["check_rate_limit", "reset_in_memory_store", "retry_after_seconds"]

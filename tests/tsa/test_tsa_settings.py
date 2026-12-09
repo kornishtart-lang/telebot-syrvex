@@ -22,10 +22,11 @@ from cryptography.fernet import Fernet
 
 _BOT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-# §11: متغيرات env الستة الموثقة — أي واحد يُستخدم في الكود يجب أن يبقى هنا.
+# §11: متغيرات env الموثقة — [V18/PHASE_4] متغيرا الكريبتو حُذفا مع
+# white-label (أي متغير يُستخدم في الكود يجب أن يبقى هنا).
 TSA_ENV_VARS = (
     "TSA_AUTO_DEPOSIT_ENABLED", "TSA_API_KEY", "TSA_SHAM_ADDRESS",
-    "TSA_SYRIATEL_GSM", "TSA_CRYPTO_ENABLED", "TSA_MERCHANT_API_KEY",
+    "TSA_SYRIATEL_GSM",
 )
 
 
@@ -56,33 +57,32 @@ def _child(expr: str, overrides: dict[str, str] | None = None) -> subprocess.Com
 # ── الافتراضيات false + الأنواع ─────────────────────────────────────────────
 
 def test_defaults_false_and_strings_empty():
-    """نشر الكود بلا أي تغيير سلوكي حتى يفعّل المشغّل (الخط الأحمر 12)."""
+    """نشر الكود بلا أي تغيير سلوكي حتى يفعّل المشغّل (الخط الأحمر 12).
+    [V18/PHASE_4] متغيرا الكريبتو حُذفا مع white-label."""
     out = _child(
-        "s.TSA_AUTO_DEPOSIT_ENABLED, s.TSA_CRYPTO_ENABLED, "
+        "s.TSA_AUTO_DEPOSIT_ENABLED, "
         "repr(s.TSA_API_KEY), repr(s.TSA_SHAM_ADDRESS), "
-        "repr(s.TSA_SYRIATEL_GSM), repr(s.TSA_MERCHANT_API_KEY)")
+        "repr(s.TSA_SYRIATEL_GSM)")
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == "False False '' '' '' ''"
+    assert out.stdout.strip() == "False '' '' ''"
 
 
 def test_flags_parse_true_variants():
     out = _child(
-        "s.TSA_AUTO_DEPOSIT_ENABLED and s.TSA_CRYPTO_ENABLED",
-        {"TSA_AUTO_DEPOSIT_ENABLED": "true", "TSA_CRYPTO_ENABLED": "Yes"})
+        "s.TSA_AUTO_DEPOSIT_ENABLED",
+        {"TSA_AUTO_DEPOSIT_ENABLED": "Yes"})
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "True"
 
 
 def test_values_read_with_correct_types():
     out = _child(
-        "(s.TSA_API_KEY, s.TSA_SHAM_ADDRESS, s.TSA_SYRIATEL_GSM, "
-         "s.TSA_MERCHANT_API_KEY)",
+        "(s.TSA_API_KEY, s.TSA_SHAM_ADDRESS, s.TSA_SYRIATEL_GSM)",
         {"TSA_API_KEY": "k1", "TSA_SHAM_ADDRESS": "0xADDR",
-         "TSA_SYRIATEL_GSM": "0999888777",
-         "TSA_MERCHANT_API_KEY": "mk1"})
+         "TSA_SYRIATEL_GSM": "0999888777"})
     assert out.returncode == 0, out.stderr
     assert "k1" in out.stdout and "0xADDR" in out.stdout
-    assert "0999888777" in out.stdout and "mk1" in out.stdout
+    assert "0999888777" in out.stdout
 
 
 def test_missing_keys_warn_via_logging_not_print():
@@ -91,7 +91,6 @@ def test_missing_keys_warn_via_logging_not_print():
     out = _child("''")
     assert out.returncode == 0, out.stderr
     assert "TSA_API_KEY" not in out.stdout      # لا print
-    assert "TSA_MERCHANT_API_KEY" not in out.stdout
     # التحذير في السجلات لا في stdout (stderr يحمل خرج logging الافتراضي)
     assert out.stdout.strip() == ""
 

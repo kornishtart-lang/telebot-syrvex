@@ -15,8 +15,8 @@ from unittest.mock import AsyncMock, MagicMock
 from database.constants import UserRole
 from database.manager import db_manager
 from database.models import AuditLog, User
-from modules.admin.handlers import admin_tsa
-from modules.admin.handlers import admin_tsa_setup
+from modules.admin.handlers import admin_pay
+from modules.admin.handlers import admin_pay_setup
 from services.tsa_client import SETTINGS_KEY_TSA_API_KEY
 from utils.callback_factories import TsaAdminCallback
 
@@ -59,7 +59,7 @@ async def set_kv(monkeypatch, values: dict):
 async def test_1_panel_opens_for_manage_store(monkeypatch):
     await set_kv(monkeypatch, {"tsa_sham_enabled": "false"})
     cb = FakeCb("admin_menu:tsa", role=UserRole.ADMIN)
-    await admin_tsa.tsa_admin_entry(cb, None, make_admin(UserRole.ADMIN), None)
+    await admin_pay.tsa_admin_entry(cb, None, make_admin(UserRole.ADMIN), None)
     assert cb.message.edit_text.await_count == 1
     buttons = parse_kb(cb)
     # [V7] الصف الرئيسي + صفوف المزوّدين (شاشات مزوّد بدل قلب مباشر)
@@ -71,7 +71,7 @@ async def test_1_panel_opens_for_manage_store(monkeypatch):
 async def test_2_status_rows_on_off_unready(monkeypatch):
     await set_kv(monkeypatch, {})
     cb = FakeCb("tsaadm:main")
-    await admin_tsa.tsa_admin_main(cb, make_admin())
+    await admin_pay.tsa_admin_main(cb, make_admin())
     text = cb.message.edit_text.await_args.args[0]
     # [V12] البوابة: عنوانها الجديد + مصفوفة المزوّدين (ك Store{} = كل
     # المزوّدين غير مفعّلين عمداً ⏸ — بلا ضجيج نواقص لمن لا يستخدمها).
@@ -81,20 +81,25 @@ async def test_2_status_rows_on_off_unready(monkeypatch):
     # صفوف الحالة (on/off/unready) موجودة في الأزرار
     assert any("شام كاش" in t for t in buttons)
     assert any("سيريتيل كاش" in t for t in buttons)
-    assert any("USDT" in t for t in buttons)
-    # [V12] صف الطرق داخل البوابة نفسها (كان مدفوناً في الإعدادات)
+    # [V18/PHASE_4/D-10] صف USDT حُذف من البوابة (قدرة فارغة على TSA —
+    # الخسارة الموثقة رقم 2: يعود يوم تفعيل مزوّد يملك crypto_txid_networks)
+    assert not any("USDT" in t for t in buttons)
+    # [V18.1/F6-1/F6-2 — تحديث التوقع بإسناد إعادة الهيكلة المأمورة في
+    # خطة V18.1، ليس تمريراً لفشل] الطرق انتقلت من البوابة إلى شاشة
+    # «⚙️ إعدادات الدفع» الفرعية (7 صفوف بدل 16 — شكوى ميدانية 6)
     callbacks = [c for _, c in parse_kb(cb)]
-    assert "adm_paym" in callbacks
+    assert "adm_paym" not in callbacks
+    assert any("tsaadm:settings" in c for c in callbacks)
     assert any("queues" in c for c in callbacks)
 
 
 async def test_3_toggle_writes_kv_and_audit(monkeypatch):
-    """[V7] التفعيل من شاشة المزوّد (admin_tsa_setup) — KV + AuditLog فورياً."""
+    """[V7] التفعيل من شاشة المزوّد (admin_pay_setup) — KV + AuditLog فورياً."""
     values = {"tsa_sham_enabled": "false", "tsa_sham_address": "0xADDR",
               "tsa_auto_deposit_enabled": "true"}
     await set_kv(monkeypatch, values)
     cb = FakeCb("tsaadm:toggle_sham")
-    await admin_tsa_setup.tsa_toggle_sham(
+    await admin_pay_setup.tsa_toggle_sham(
         cb, TsaAdminCallback(action="toggle_sham"), make_admin())
     assert values["tsa_sham_enabled"] == "true"    # فورية التأثير
     from sqlalchemy import select
@@ -109,13 +114,13 @@ async def test_4_keys_super_admin_only_probe_and_encrypted_save(monkeypatch, fer
     await set_kv(monkeypatch, values)
     # غير SUPER_ADMIN مرفوض داخلياً (نمط FINAL-FIX MOD-005)
     cb = FakeCb("tsaadm:keys", role=UserRole.ADMIN)
-    await admin_tsa.tsa_keys_screen(
+    await admin_pay.tsa_keys_screen(
         cb, TsaAdminCallback(action="keys"), make_admin(UserRole.ADMIN), None)
     assert cb.answered and "إذن" in (cb.answered[0] or "") or cb.answered
 
-    # SUPER_ADMIN: probe ناجح → حفظ Fernet مشفراً + masked
+    # SUPER_ADMIN: probe ناجح → حفظ Fernet مشفراً باسم D-19 + masked
     cb2 = FakeCb("tsaadm:keys_local")
-    await admin_tsa.tsa_keys_screen(
+    await admin_pay.tsa_keys_screen(
         cb2, TsaAdminCallback(action="keys"), make_admin(), None)
 
     class State:
@@ -131,22 +136,30 @@ async def test_4_keys_super_admin_only_probe_and_encrypted_save(monkeypatch, fer
         text = "brand-new-key-1"
         answer = AsyncMock()
 
-    import httpx
+    # [V18/PHASE_7] probe عبر الواجهة حصراً (D-3): مزوّد فيك ينجح probe
+    class _FakeProv:
+        name = "tsa"
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"user": "shop", "limits": 10})
+        async def probe(self):
+            return None
 
-    # probe حي عبر عميل بحقن النقل (نفس عقد tsa_client)
-    orig = admin_tsa.TsaClient
-    admin_tsa.TsaClient = lambda **kw: orig(
-        transport=httpx.MockTransport(handler), **kw)
-    try:
-        await admin_tsa.tsa_keys_save(Msg(), State(), make_admin())
-    finally:
-        admin_tsa.TsaClient = orig
-    assert values.get(SETTINGS_KEY_TSA_API_KEY)   # حُفظ
-    assert decrypt_value(values[SETTINGS_KEY_TSA_API_KEY]) == "brand-new-key-1"
+    async def _fake_get():
+        return _FakeProv()
+
+    monkeypatch.setattr(admin_pay, "get_payment_provider", _fake_get)
+    monkeypatch.setattr(admin_pay, "reset_provider_cache", lambda: None)
+    await admin_pay.tsa_keys_save(Msg(), State(), make_admin())
+    kv_key = "payment_api_key_tsa"        # [D-19] الاسم المحايد الجديد
+    assert values.get(kv_key)              # حُفظ
+    assert decrypt_value(values[kv_key]) == "brand-new-key-1"
     assert "brand-new-key-1" not in str(Msg.answer.await_args_list)  # لا يُعرض
+    # تدقيق التدوير موثّق بالفعل الموحد
+    from sqlalchemy import select
+    async with db_manager.get_session() as session:
+        rows = list((await session.execute(
+            select(AuditLog).where(AuditLog.action == "PAY_KEY_ROTATED")
+        )).scalars().all())
+        assert rows, "PAY_KEY_ROTATED موثّق"
 
 
 async def test_4_keys_probe_fail_nothing_saved(monkeypatch, fernet_key):
@@ -166,37 +179,76 @@ async def test_4_keys_probe_fail_nothing_saved(monkeypatch, fernet_key):
         text = "bad-key"
         answer = AsyncMock()
 
-    import httpx
-    orig = admin_tsa.TsaClient
-    admin_tsa.TsaClient = lambda **kw: orig(
-        transport=httpx.MockTransport(
-            lambda r: httpx.Response(401, json={"e": 1})), **kw)
-    try:
-        await admin_tsa.tsa_keys_save(Msg(), State(), make_admin())
-    finally:
-        admin_tsa.TsaClient = orig
-    assert SETTINGS_KEY_TSA_API_KEY not in values   # صفر كتابة عند فشل probe
+    # probe فاشل (401) عبر الواجهة → تراجع كامل: لا مفتاح فاشل باقياً
+    from services.payments.errors import ProviderAuthError
+
+    class _FakeProv:
+        name = "tsa"
+
+        async def probe(self):
+            raise ProviderAuthError("TSA 401: bad key")
+
+    async def _fake_get():
+        return _FakeProv()
+
+    monkeypatch.setattr(admin_pay, "get_payment_provider", _fake_get)
+    monkeypatch.setattr(admin_pay, "reset_provider_cache", lambda: None)
+    await admin_pay.tsa_keys_save(Msg(), State(), make_admin())
+    kv_key = "payment_api_key_tsa"
+    assert not str(values.get(kv_key) or "").strip()  # صفر كتابة فاشلة باقية
     args = " ".join(str(a) for a in Msg.answer.await_args_list)
     assert "فشل" in args or "401" in args
 
 
 async def test_8_pending_queue_lists_rows_and_resolve_button(monkeypatch):
+    """[V14-QUEUE-SPLIT] صف بلا رقم عملية = «رحلة جارية»: تُعرض بلا أي زر
+    قبول/حسم (حماية الأدمن من اعتماد إيداع لم يُدفع) وزر الإغلاق الإداري
+    بدلها؛ الصف بعلامة TXTRY يُعرض بزر إعادة تحقق وحده."""
     await set_kv(monkeypatch, {})
-    user = User(telegram_id=888, username="u8", balance=0)
     async with db_manager.get_session() as session:
-        session.add(user)
+        session.add(User(telegram_id=888, username="u8", balance=0))
+        session.add(User(telegram_id=889, username="u8b", balance=0))
         await session.commit()
     await db_manager.get_or_create_auto_deposit(
         user_id=888, provider="tsa_sham", amount_cents=500,
         method_name="شام", currency="USD", raw_amount_text="5")
-    from modules.admin.handlers import admin_tsa_queues as q
+    dep2 = await db_manager.get_or_create_auto_deposit(
+        user_id=889, provider="tsa_syriatel", amount_cents=700,
+        method_name="سيريتيل", currency="SYP", raw_amount_text="70000")
+    # الصف الثاني قُدِّم له رقم عملية → فئة «بانتظار التحقق التلقائي»
+    await db_manager.mark_deposit_queue_reason(dep2.id, "TXTRY|600100002")
+    from modules.admin.handlers import admin_pay_queues as q
+    # [V19/PHASE_6/D-6 — تحديث التوقع بإسناد، لا تمرير فشل]: الطابور صار
+    # مبوّباً والافتراضي «قرارك» — الرحلات الجارية والترقب لا يختلطان به
+    # (هذا ما يفتحه الأدمن لأجله — بلاغ O-6 «الطلبات العالقة والوهمية»).
     cb = FakeCb("tsaadm:pending")
     await q.tsa_pending_queue(cb, TsaAdminCallback(action="pending"), make_admin())
     text = cb.message.edit_text.await_args.args[0]
-    assert "888" in text and "tsa_sham" in text
-    buttons = [t for t, _ in parse_kb(cb)]
-    assert any("إعادة تحقق" in t for t in buttons)     # 🔄 إعادة تحقق
-    assert any("أزرار الحسم" in t for t in buttons)    # ⚖️ أزرار الحسم
+    assert "لا صفوف في هذا التبويب" in text      # قرارك نظيف افتراضياً (D-6)
+    # تبويب «الجارية»: بطاقة الصف 888 (@u8 · شام كاش) بلا أي زر حسم +
+    # زر الإغلاق الإداري — حماية الأدمن من اعتماد إيداع لم يُدفع (V14)
+    cb_run = FakeCb("tsaadm:pending")
+    await q.tsa_pending_queue(
+        cb_run, TsaAdminCallback(action="pending", value="running.0"),
+        make_admin())
+    text_run = cb_run.message.edit_text.await_args.args[0]
+    assert "@u8" in text_run and "شام كاش" in text_run   # بطاقة D-11 (لا tsa_sham خاماً)
+    assert "لا شيء مطلوب منك" in text_run       # «جارية» = لا لبس «قيد انتظار وهمية»
+    buttons_run = [t for t, _ in parse_kb(cb_run)]
+    assert any("إغلاق الرحلة" in t for t in buttons_run)   # 🧹 للرحلة الجارية
+    # تبويب «تحقق تلقائي»: صف TXTRY برقم العملية + زر إعادة تحقق وحده
+    cb_wait = FakeCb("tsaadm:pending")
+    await q.tsa_pending_queue(
+        cb_wait, TsaAdminCallback(action="pending", value="waiting.0"),
+        make_admin())
+    text_wait = cb_wait.message.edit_text.await_args.args[0]
+    assert "600100002" in text_wait             # رقم العملية ظاهر في البطاقة
+    assert "يعيد البوت التحقق تلقائياً" in text_wait
+    buttons_wait = [t for t, _ in parse_kb(cb_wait)]
+    assert any("إعادة تحقق" in t for t in buttons_wait)   # 🔄 لصف TXTRY
+    # [V14 محفوظ] لا أزرار حسم على الرحلات/الترقب — القرار المالي للطوابير
+    # المتحققة حصراً (تبويب قرارك)
+    assert not any("أزرار الحسم" in t for t in buttons_run + buttons_wait)
 
 
 async def test_9_review_queue_lists_verified_markers(monkeypatch):
@@ -208,7 +260,7 @@ async def test_9_review_queue_lists_verified_markers(monkeypatch):
         user_id=889, provider="tsa_sham", amount_cents=500,
         method_name="شام", currency="USD", raw_amount_text="5")
     await db_manager.mark_deposit_queue_reason(dep.id, "TSAV|over_cap|5000")
-    from modules.admin.handlers import admin_tsa_queues as q
+    from modules.admin.handlers import admin_pay_queues as q
     cb = FakeCb("tsaadm:review")
     await q.tsa_review_queue(cb, TsaAdminCallback(action="review"), make_admin())
     text = cb.message.edit_text.await_args.args[0]
@@ -234,13 +286,18 @@ async def test_12_rbac_guard_green_covers_tsa_prefixes():
     """كل كولباكات tsaadm/tsa_net/depcry/whis في الخريطة — الحارس الأخضر في
     test_rbac_guard_v3n1 (بوابة الإقفال) — هنا فحص الخريطة مباشرة."""
     from services.permission_service import permission_service
-    for prefix, perm in (("tsaadm:", "manage_store"), ("wdadm:", "manage_store"),
+    for prefix, perm in (("tsaadm:", "manage_store"),
                          ("admin_menu:tsa", "manage_store")):
         assert permission_service.get_permission_for_callback(
             prefix + "anything") == perm
-    for prefix in ("tsa_net:", "depcry:", "whis:", "wd:"):
+    # [V18/PHASE_9/R-3] wd:/wdadm: رُفعا كلياً (صيد legacy_buttons أُزيل
+    # كما تنص الخطة) — لم يعد لهما تسجيل: UNKNOWN_CALLBACK.
+    for prefix in ("tsa_net:", "depcry:", "whis:"):
         assert permission_service.get_permission_for_callback(
             prefix + "x") is None
+    for prefix in ("wd:", "wdadm:"):
+        assert permission_service.get_permission_for_callback(
+            prefix + "x") == "UNKNOWN_CALLBACK"
 
 
 # ── [RUNTIME-FIX-4] جاهزية اللوحة تشخيص نفسها بدل «غير مهيأ» الصامتة ────────
@@ -251,7 +308,7 @@ async def test_13_db_key_counts_as_available(monkeypatch, fernet_key):
     from utils.security import encrypt_value
     values = {SETTINGS_KEY_TSA_API_KEY: encrypt_value("panel-saved-key-1")}
     await set_kv(monkeypatch, values)
-    assert await admin_tsa._tsa_local_key_available() is True
+    assert await admin_pay._tsa_local_key_available() is True
 
 
 async def test_14_panel_diagnosis_names_missing_env(monkeypatch):
@@ -261,7 +318,7 @@ async def test_14_panel_diagnosis_names_missing_env(monkeypatch):
     (deposit_readiness) — الصف ⏸/❌ مضغوط والتفصيل في النص."""
     await set_kv(monkeypatch, {"tsa_syriatel_enabled": "true"})
     cb = FakeCb("tsaadm:main")
-    await admin_tsa.tsa_admin_main(cb, make_admin())
+    await admin_pay.tsa_admin_main(cb, make_admin())
     text = cb.message.edit_text.await_args.args[0]
     assert "مفتاح TSA" in text          # نواقص بأسماء مفهومة
     assert "رقم سيريتيل" in text
@@ -280,7 +337,7 @@ async def test_15_toggle_on_warns_missing(monkeypatch):
     values = {"tsa_syriatel_enabled": "false"}
     await set_kv(monkeypatch, values)
     cb = FakeCb("tsaadm:toggle_syriatel")
-    await admin_tsa_setup.tsa_toggle_syriatel(
+    await admin_pay_setup.tsa_toggle_syriatel(
         cb, TsaAdminCallback(action="toggle_syriatel"), make_admin())
     assert values["tsa_syriatel_enabled"] == "true"    # KV قُلب فعلاً
     # إعادة رسم شاشة المزوّد تُجيب callback.answer() فارغاً بعد التنبيه

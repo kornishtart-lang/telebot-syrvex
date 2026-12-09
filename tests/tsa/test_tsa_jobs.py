@@ -19,14 +19,10 @@ from database.models import PendingDeposit, User
 from scheduler import tsa_jobs
 from scheduler.tsa_jobs import (
     TSA_BALANCE_LOCK_KEY,
-    TSA_CRYPTO_EXPIRE_LOCK_KEY,
     TSA_HEALTH_LOCK_KEY,
     TSA_RECONCILE_LOCK_KEY,
-    TSA_WEBHOOK_HEARTBEAT_LOCK_KEY,
-    expire_tsa_crypto_addresses,
     reconcile_pending_tsa_deposits,
     watch_tsa_health,
-    watch_tsa_webhook_heartbeat,
 )
 
 
@@ -85,17 +81,18 @@ async def test_reconcile_picks_old_pending_and_credits(monkeypatch):
             "currency": "USD",
             "datetime": datetime.now(timezone.utc).isoformat(),
             "from_name": "x"})
-    monkeypatch.setattr(
-        "services.deposit_auto_service.get_tsa_client",
-        lambda: __import__("tests.tsa.conftest", fromlist=["make_client"])
-        .make_client(handler))
-    # الرقعة أعلاه على deposit_auto_service — لكن المهمة تستخدم get_tsa_client
-    # داخل reconcile مباشرة:
-    import services.tsa_client as tsc
-    monkeypatch.setattr(
-        tsc, "get_tsa_client",
-        lambda: __import__("tests.tsa.conftest", fromlist=["make_client"])
-        .make_client(handler))
+    # [V18/PHASE_4/D-4] المصالحة تمر بالواجهة المحايدة — الحقن عبر سجل
+    # المدفوعات (غلاف TSAProvider فوق عميل V16 نفسه — نفس التوقعات حرفياً):
+    from services.payments.providers.tsa import TSAProvider
+    _client = __import__("tests.tsa.conftest", fromlist=["make_client"]) \
+        .make_client(handler)
+    _prov = TSAProvider()
+    _prov._client = lambda c=_client: c
+    import services.payments as _pp
+
+    async def _fake_get_provider():
+        return _prov
+    monkeypatch.setattr(_pp, "get_payment_provider", _fake_get_provider)
     bot = MagicMock()
     await reconcile_pending_tsa_deposits(bot)
     async with db_manager.get_session() as session:
@@ -153,81 +150,28 @@ async def test_health_check_two_failures_warn_and_403_critical(monkeypatch):
     assert notified        # فشلان متتاليان → تنبيه
 
 
-async def test_crypto_expire_with_grace(monkeypatch):
-    """منتهي + مهلة 5د → REJECTED + إشعار المستخدم؛ منتهي ولم تمضِ المهلة
-    يبقى PENDING (TSA_CRYPTO_EXPIRY_GRACE_MIN)."""
-    await set_kv(monkeypatch, {})
-    async with db_manager.get_session() as session:
-        session.add(User(telegram_id=604, username="u4", balance=0))
-        await session.commit()
-    dep = await db_manager.get_or_create_auto_deposit(
-        user_id=604, provider="tsa_crypto", amount_cents=1000,
-        method_name="USDT", currency="USDT", raw_amount_text="10")
-    from sqlalchemy import update
-    just_expired = datetime.now(timezone.utc) - timedelta(minutes=2)   # < 5د مهلة
-    async with db_manager.get_session() as session:
-        await session.execute(
-            update(PendingDeposit).where(PendingDeposit.id == dep.id)
-            .values(expires_at=just_expired))
-        await session.commit()
-    await expire_tsa_crypto_addresses(MagicMock())
-    async with db_manager.get_session() as session:
-        assert (await session.get(PendingDeposit, dep.id)).status == \
-            DepositStatus.PENDING     # لم تمضِ مهلة السماح
-    beyond = datetime.now(timezone.utc) - timedelta(minutes=10)        # > 5د
-    async with db_manager.get_session() as session:
-        await session.execute(
-            update(PendingDeposit).where(PendingDeposit.id == dep.id)
-            .values(expires_at=beyond))
-        await session.commit()
-    await expire_tsa_crypto_addresses(MagicMock())
-    async with db_manager.get_session() as session:
-        assert (await session.get(PendingDeposit, dep.id)).status == \
-            DepositStatus.REJECTED
-
-
-async def test_webhook_silence_alert(monkeypatch):
-    """توجد معلقون كريبتو >30د ولم يصل webhook (لا KV) → تنبيه WARNING."""
-    await set_kv(monkeypatch, {})
-    async with db_manager.get_session() as session:
-        session.add(User(telegram_id=605, username="u5", balance=0))
-        await session.commit()
-    dep = await db_manager.get_or_create_auto_deposit(
-        user_id=605, provider="tsa_crypto", amount_cents=1000,
-        method_name="USDT", currency="USDT", raw_amount_text="10")
-    from sqlalchemy import update
-    async with db_manager.get_session() as session:
-        await session.execute(
-            update(PendingDeposit).where(PendingDeposit.id == dep.id)
-            .values(created_at=datetime.now(timezone.utc) -
-                    timedelta(hours=2)))
-        await session.commit()
-    notified = []
-    _patch_notify_admins(monkeypatch, [])
-    # (نستخدم مصيدة القناة الحقيقية: الرقعة أعلاه تلقط النداء أياً كان مسار الظل)
-    sink = []
-    _patch_notify_admins(monkeypatch, sink)
-    await watch_tsa_webhook_heartbeat(MagicMock())
-    notified = [m for m, _ in sink]
-    assert any("صمت" in m or "webhook" in m for m in notified)
-
-
+# [V18 / PHASE_4 / D-7] حارسا انتهاء عناوين الكريبتو ونبض الويبهوك
+# حُذفا مع الميزة (لا عناوين مؤقتة ولا ويبهوك في V18).
 def test_advisory_keys_reserved_family():
-    """عائلة 0x75Ax محجوزة كاملة (D15 — القيم الحرفية من §11)."""
+    """عائلة 0x75Ax محجوزة كاملة (D15 — القيم الحرفية من §11).
+    [V18/PHASE_1+4] 0x75A2/0x75A5/0x75A6/0x75A7 حُذفت مع ميزاتها (لا
+    يُعاد الترقيم — هوية القفل = قيمته لا موقعه)."""
     assert TSA_RECONCILE_LOCK_KEY == 0x75A1
-    assert TSA_CRYPTO_EXPIRE_LOCK_KEY == 0x75A2
     assert TSA_HEALTH_LOCK_KEY == 0x75A3
     assert TSA_BALANCE_LOCK_KEY == 0x75A4
-    assert TSA_WEBHOOK_HEARTBEAT_LOCK_KEY == 0x75A5
+    assert not hasattr(tsa_jobs, "TSA_CRYPTO_EXPIRE_LOCK_KEY")
+    assert not hasattr(tsa_jobs, "TSA_WEBHOOK_HEARTBEAT_LOCK_KEY")
 
 
 def test_jobs_registered_with_house_standard():
     """التسجيل بالمعرفات والأزمنة ومعيار البيت (نمط فحص التسجيل القائم)."""
     from scheduler import registration as reg
     src = open(reg.__file__, encoding="utf-8").read()
+    # [V18/PHASE_1] payout حُذفتا · [V18/PHASE_4] crypto/webhook حُذفتا — 3 مهام
     for job_id in ("tsa_reconcile_pending", "tsa_health_check",
-                   "tsa_balance_monitor", "tsa_crypto_expire",
-                   "tsa_webhook_heartbeat", "tsa_payout_process",
-                   "tsa_payout_stale"):
+                   "tsa_balance_monitor"):
         assert f'id="{job_id}"' in src, job_id
-    assert src.count("max_instances=1, coalesce=True, misfire_grace_time=300") >= 7
+    # [V18/PHASE_4] مهمتا الكريبتو لم تعدا مسجلتين (ذِكرهما في التعليق التاريخي مسموح)
+    assert 'id="tsa_crypto_expire"' not in src
+    assert 'id="tsa_webhook_heartbeat"' not in src
+    assert src.count("max_instances=1, coalesce=True, misfire_grace_time=300") >= 3

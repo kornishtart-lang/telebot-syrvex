@@ -23,7 +23,7 @@ def make_client(handler, **kwargs) -> TsaClient:
     """عميل معزول: مفاتيح صريحة (لا DB ولا env) + MockTransport + ساعة قابلة
     للحقن (للتبريد الداخلي ب-6)."""
     kwargs.setdefault("api_key", API_KEY)
-    kwargs.setdefault("merchant_api_key", MERCHANT_KEY)
+    # [V18/PHASE_4] merchant_api_key حُذف مع بوابة white-label
     kwargs.setdefault("sham_address", SHAM_ADDRESS)
     kwargs.setdefault("syriatel_gsm", SYRIATEL_GSM)
     clock = kwargs.pop("clock", None) or (lambda: 1_700_000_000.0)

@@ -256,7 +256,8 @@ async def admin_approve_cancel(callback: CallbackQuery, callback_data: DepositAd
         amount_cents = (deposit.amount_cents if deposit else 0) or 0
         await callback.message.edit_reply_markup(
             reply_markup=get_deposit_verification_keyboard(
-                deposit_id, amount_cents, admin_lang))
+                deposit_id, amount_cents, admin_lang,
+                provider=str(getattr(deposit, "provider", "") or "")))
         await callback.answer(
             get_text("adm_deposit_approve_canceled", admin_lang))
     except Exception as e:
@@ -394,3 +395,10 @@ async def admin_reject_deposit(callback: CallbackQuery, callback_data: DepositAd
     except Exception as e:
         logger.error("Error in admin_reject_deposit: " + str(e))
         await callback.answer(get_text('err_generic_short', lang))
+
+
+# ── [V19/PHASE_1/D-1 — O-3] مسار «اعتماد برقم العملية» فُصل إلى
+# wallet_admin_tx.py (حد الـ500 — عرف V10-SPLIT) ويربط راوتره هنا كي
+# يبقى wallet.py مستورداً كما هو (ADR-0003 — لا تعديل مستورد قائم).
+from modules.wallet.handlers import wallet_admin_tx  # noqa: E402
+router.include_router(wallet_admin_tx.router)

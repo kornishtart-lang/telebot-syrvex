@@ -6,6 +6,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from database.constants import PAYMENT_PROVIDER_CODES
 from services.payment_service import payment_service
 from services.permission_service import permission_service
 from utils.translations import get_text, get_user_language
@@ -24,34 +25,87 @@ class PaymentMethodStates(StatesGroup):
     waiting_for_edit_code = State()    # [PLAN_TSA / ج-9] زر [⚙️ نوع الطريقة] عند التحرير
 
 async def _display_payment_methods_list(update_obj: types.Message | types.CallbackQuery, user: Any, edit_message: bool = False):
+    """[V20-P6/D-8 — O-8] الشاشة المجمَّعة: **مجموعتان منفصلتان** —
+    ⚡ تلقائي (صف لكل قدرة مزوّد: زرّها يقود لشاشة المزوّد حصراً — لا
+    تحرير اسم/تعليمات للتلقائي في أي سطح جديد: تعليماتها ميتة أصلاً لأن
+    رحلة الزبون لا تقرؤها قط، جذر بلاغ A8) · 🧾 يدوي (تحرير + حذف كما
+    كان). زرّا الإضافة منفصلان: «➕ طريقة يدوية» (مسار ap_kind_manual)
+    و«➕ طريقة تلقائية» (شاشة المزوّد apa_screen) — القائمة المسطحة
+    المختلطة انتهت (بلاغ الميدان A8: «خيارات تشبه اليدوي وتحويلات
+    متشنجة لا تلائم منطق التلقائي»).
+
+    نص الشاشة: حالة كل قدرة تلقائية **بمقياس deposit_readiness** (نفس
+    مقياس التوجيه والشارة — لا وعد كاذب) + اليدوية بحالتها (نشطة/معطلة).
+    """
     try:
         lang = get_user_language(user)
-        # عرض الطرق الموجودة والنشطة فقط؛ الحذف الإداري أصبح حذفاً حقيقياً لا تعطيل علاقة عرضية.
-        methods = await payment_service.get_all_payment_methods(only_active=False) # عرض الكل للإدارة
-        
+        methods = await payment_service.get_all_payment_methods(only_active=False)
+
+        from handlers.payments_auto import _AUTO_CAPABILITIES, _auto_status
+        from utils.callback_factories import TsaAdminCallback
+
         builder = InlineKeyboardBuilder()
-        
+        lines = [get_text("adm_paym_title", lang),
+                 get_text("adm_paym_group_auto", lang)]
+        by_code = {m.code: m for m in methods if getattr(m, "code", None)}
+
+        # ── مجموعة ⚡ التلقائية: صف لكل قدرة → شاشة المزوّد مباشرة ──
+        for provider, code, name_key, label_key, which in _AUTO_CAPABILITIES:
+            existing = by_code.get(code)
+            status = await _auto_status(provider, lang)
+            provider_btn = types.InlineKeyboardButton(
+                text=get_text("apa_provider_btn", lang),
+                callback_data=TsaAdminCallback(
+                    action="keys" if provider == "tsa_crypto"
+                    else "provider", value=which).pack())
+            if existing:
+                mark = "✅" if existing.is_active else "🚫"
+                lines.append(
+                    f"{mark} {get_text(label_key, lang)} — "
+                    + get_text("apa_row_exists", lang, status=status))
+            else:
+                # [D-8] حالة الجاهزية تظهر للقدرة أياً كان وجود صف الزبائن —
+                # الأدمن يرى النواقص قبل إنشاء الطريقة أصلاً.
+                lines.append(
+                    f"➖ {get_text(label_key, lang)} — "
+                    + get_text("apa_row_missing", lang)
+                    + " · " + status)
+            builder.row(provider_btn)
+
+        # ── مجموعة 🧾 اليدوية: تحرير + حذف كما كان (R13) ──
+        lines.append(get_text("adm_paym_group_manual", lang))
         for m in methods:
-            # [NAV-CAT v3.0 / المرحلة 5 — 5.16/P-72-ب] زر الحذف يقود لشاشة
-            # تأكيد (ap_del_ask_) بنمط adm_coup_delconf_ القائم — كان الحذف
-            # فورياً من أول ضغطة.
+            if getattr(m, "code", None):
+                continue          # التلقائي يُدار من المزوّد حصراً (D-8)
+            # [NAV-CAT v3.0 / 5.16/P-72-ب] زر الحذف يقود لشاشة تأكيد
+            # (ap_del_ask_) — كان الحذف فورياً من أول ضغطة.
+            # [D-8] قائمة اليدوية بحالتها نصاً + أزرار (تحرير + حذف — R13)
             if m.is_active:
-                # طريقة نشطة: زر تعديل + زر حذف
+                lines.append(f"✅ {escape(m.name)}")
                 builder.row(
                     types.InlineKeyboardButton(text=f"✅ {escape(m.name)}", callback_data=f"ap_edit_{m.id}"),
                     types.InlineKeyboardButton(text=get_text("adm_paym_delete_btn", lang), callback_data=f"ap_del_ask_{m.id}")
                 )
             else:
+                lines.append(f"🚫 {escape(m.name)} "
+                             f"({get_text('adm_paym_disabled_label', lang)})")
                 # FIX BUG-SEC-004: طريقة معطّلة — زر تعديل + زر حذف نهائي
                 builder.row(
                     types.InlineKeyboardButton(text=f"🚫 {escape(m.name)} ({get_text('adm_paym_disabled_label', lang)})", callback_data=f"ap_edit_{m.id}"),
                     types.InlineKeyboardButton(text=get_text("adm_paym_delete_final_btn", lang), callback_data=f"ap_del_ask_{m.id}")
                 )
-        
-        builder.row(types.InlineKeyboardButton(text=get_text("adm_paym_add_btn", lang), callback_data="ap_add"))
+
+        # زرّا الإضافة المنفصلان (مساران منفصلان تماماً — D-8)
+        builder.row(
+            types.InlineKeyboardButton(
+                text=get_text("ap_choose_manual", lang),
+                callback_data="ap_kind_manual"),
+            types.InlineKeyboardButton(
+                text=get_text("ap_choose_auto", lang),
+                callback_data="apa_screen"))
         builder.row(types.InlineKeyboardButton(text=get_text("btn_back", lang), callback_data="adm_main_back"))
-        
-        text = get_text("adm_paym_title", lang)
+
+        text = "\n".join(lines)
         if edit_message and isinstance(update_obj, types.CallbackQuery):
             await update_obj.message.edit_text(text, reply_markup=builder.as_markup(), parse_mode="HTML")
         elif isinstance(update_obj, types.Message):
@@ -61,9 +115,9 @@ async def _display_payment_methods_list(update_obj: types.Message | types.Callba
     except Exception as e:
         logger.error(f"Error in _display_payment_methods_list: {e}")
         if isinstance(update_obj, types.CallbackQuery):
-            await update_obj.answer(get_text("err_internal_error", lang), show_alert=True)
+            await update_obj.answer(get_text("err_internal_error", get_user_language(user)), show_alert=True)
         elif isinstance(update_obj, types.Message):
-            await update_obj.answer(get_text("err_internal_error", lang))
+            await update_obj.answer(get_text("err_internal_error", get_user_language(user)))
 
 @router.callback_query(F.data == "adm_paym")
 async def admin_payment_methods_main(callback: types.CallbackQuery, user: Any):
@@ -77,15 +131,20 @@ async def admin_payment_methods_main(callback: types.CallbackQuery, user: Any):
         await callback.answer(get_text("err_internal_error", get_user_language(user)), show_alert=True)
 
 @router.callback_query(F.data == "ap_add")
-async def admin_add_pay_start(callback: types.CallbackQuery, state: FSMContext, user: Any):
+async def admin_add_pay_tombstone(callback: types.CallbackQuery, user: Any):
+    """[V20-P6/D-8 — O-8 · R13] شاهد قبر: زر «➕ إضافة» القديم كان يقود
+    لشاشة **اختيار النوع** (ذلك المسار حُذف نهائياً: تحويل
+    نوع طريقة قائمة = محرم، الطريقة تولد من مسارها الصحيح وتعيش فيه).
+    الشاشة المجمَّعة تحمل زرّي الإضافة مباشرة — الزر القديم العالق في
+    رسائل ما قبل V20 يعيد إليها بلطف (لا انهيار)."""
     try:
         lang = get_user_language(user)
         if not permission_service.has_permission(user.role, "manage_payment_methods"):
             return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
-        await state.set_state(PaymentMethodStates.waiting_for_name)
-        await callback.message.edit_text(get_text("adm_paym_name_prompt", lang))
+        await _display_payment_methods_list(callback, user, edit_message=True)
+        await callback.answer()
     except Exception as e:
-        logger.error(f"Error in admin_add_pay_start: {e}")
+        logger.error(f"Error in admin_add_pay_tombstone: {e}")
         await callback.answer(get_text("err_internal_error", get_user_language(user)), show_alert=True)
 
 @router.message(PaymentMethodStates.waiting_for_name)
@@ -114,10 +173,18 @@ async def admin_add_pay_finish(message: types.Message, state: FSMContext, user: 
         if not permission_service.has_permission(user.role, "manage_payment_methods"):  # [HIGH-6 FIX] فحص صلاحية داخل FSM
             await state.clear()
             return await message.answer(get_text("err_no_permission", lang))
-        # [PLAN_TSA / ج-9] الخطوة الرابعة: اختيار نوع الطريقة — الحفظ بعد
-        # الاختيار في handlers/payments_code.py (بلا كود = يدوي كما اليوم R13)
-        from handlers.payments_code import show_code_choice
-        await show_code_choice(message, state, lang)
+        # [V19/PHASE_4/D-7] توجيه حسب المسار: manual → حفظ مباشر بلا
+        # شاشة كود (الكود NULL مشتق من المسار).
+        # [V20-P6/D-8] بلا ap_mode = رحلة إضافة قديمة عالقة من عهد ما
+        # قبل V20 (كانت تقود لشاشة اختيار النوع — ذلك المسار حُذف نهائياً):
+        # تُجاب بلطف وتُعاد للشاشة المجمَّعة (شاهد قبر — R13) — زرا
+        # الإضافة هناك يبدآن المسارين الصحيحين مباشرة.
+        if (await state.get_data()).get("ap_mode") == "manual":
+            from handlers.payments_manual import manual_add_details
+            return await manual_add_details(message, state, user)
+        await state.clear()
+        await message.answer(get_text("adm_paym_stale_flow", lang))
+        await _display_payment_methods_list(message, user)
     except Exception as e:
         logger.error(f"Error in admin_add_pay_finish: {type(e).__name__}")
         await message.answer(get_text("adm_paym_add_failed", get_user_language(user)))
@@ -215,17 +282,40 @@ async def admin_edit_pay_start(callback: types.CallbackQuery, state: FSMContext,
         lang = get_user_language(user)
         if not method:
             return await callback.answer(get_text("adm_paym_not_found", lang), show_alert=True)
+
+        # [V20-P6/D-7·D-8 — O-8] طريقة تلقائية (ذات كود)؟ **لا شاشة تحرير
+        # إطلاقاً** — تحرير الاسم/التعليمات للتلقائي محرم في كل سطح جديد
+        # (تعليماتها ميتة أصلاً: رحلة الزبون لا تقرؤها قط — جذر A8)؛
+        # تُدار من شاشة المزوّد حصراً فتُحال إليها بلطف (التعليمات الحية
+        # هناك). زر ✏️ القديم العالق في رسائل ما قبل V20 يلتقي نفس المسار.
+        code = getattr(method, "code", None)
+        if code:
+            from utils.callback_factories import TsaAdminCallback
+            provider = PAYMENT_PROVIDER_CODES.get(code)
+            await callback.answer(
+                get_text("adm_paym_auto_redirect", lang), show_alert=True)
+            if provider == "tsa_syriatel":
+                from modules.admin.handlers.admin_pay_setup import tsa_provider_screen
+                return await tsa_provider_screen(
+                    callback, TsaAdminCallback(action="provider",
+                                               value="syriatel"), user, state)
+            if provider == "tsa_sham":
+                from modules.admin.handlers.admin_pay_setup import tsa_provider_screen
+                return await tsa_provider_screen(
+                    callback, TsaAdminCallback(action="provider",
+                                               value="sham"), user, state)
+            from modules.admin.handlers.admin_pay import tsa_keys_screen
+            return await tsa_keys_screen(
+                callback, TsaAdminCallback(action="keys"), user, state)
+
         await state.update_data(method_id=method_id, original_name=method.name, original_details=method.description_ar, original_is_active=method.is_active)
         
         builder = InlineKeyboardBuilder()
         builder.row(types.InlineKeyboardButton(text=get_text("adm_paym_edit_name_btn", lang), callback_data="ap_edit_name"))
         builder.row(types.InlineKeyboardButton(text=get_text("adm_paym_edit_details_btn", lang), callback_data="ap_edit_details"))
-        # [PLAN_TSA / ج-9] زر [⚙️ نوع الطريقة] — يعرض الحالي ويعيد الاختيار
-        current_code = getattr(method, "code", None) or ""
-        builder.row(types.InlineKeyboardButton(
-            text=("⚙️ نوع الطريقة: " if lang == "ar" else "⚙️ Method type: ") +
-                  (current_code if current_code else ("يدوي" if lang == "ar" else "manual")),
-            callback_data="ap_code_edit"))
+        # [V20-P6/D-8 — O-8] زر «⚙️ نوع الطريقة» حُذف نهائياً: تحويل نوع
+        # طريقة قائمة = محرم — الطريقة تولد من مسارها الصحيح (ap_kind_manual
+        # أو apa_create) وتعيش فيه (R-3 موثَّق في الخطة).
         
         toggle_label = get_text("adm_paym_toggle_on", lang) if not method.is_active else get_text("adm_paym_toggle_off", lang)
         builder.row(types.InlineKeyboardButton(text=toggle_label, callback_data="ap_toggle_status"))
@@ -387,3 +477,10 @@ async def admin_toggle_pay_status(callback: types.CallbackQuery, state: FSMConte
 # (فصل احتراماً لحد الـ500 سطر — الخط الأحمر 9) — يُوصل آخر الملف بعد كل تعريفاته.
 from handlers import payments_code  # noqa: E402,F401
 router.include_router(payments_code.router)
+
+# [V19/PHASE_4/D-7 — O-7] توصيل راوتري المسارين المنفصلين (نمط
+# payments_code القائم): اليدوي بلا خطوة كود، والتلقائي صف لكل قدرة.
+from handlers import payments_manual  # noqa: E402
+from handlers import payments_auto  # noqa: E402
+router.include_router(payments_manual.router)
+router.include_router(payments_auto.router)

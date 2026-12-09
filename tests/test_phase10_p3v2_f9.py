@@ -132,6 +132,12 @@ class TestMigrationInventory:
             "0013_category_icon.sql",  # [NAV-CAT v3.0 / المرحلة 5 — 5.3/P-25 أيقونة القسم]
             "0014_tsa_auto_deposits.sql",  # [PLAN_TSA v2.0 / PHASE_15 — 15-أ-3 (G-19)]
             "0015_withdrawals.sql",  # [PLAN_TSA v2.0 / PHASE_18 — 18-ج (G-19)]
+            "0016_pending_deposit_gsm.sql",  # [TH-4-FIX / V16 — حساب سيريتيل المختار للتناوب على صف الإيداع]
+            "0017_payment_provider_neutral.sql",  # [V18/PHASE_5 — recharge_requests + إسقاط السحب + تنظيف white-label]
+            # [V19/PHASE_2/D-4 — ترحيل مرخّص بنص الخطة (البند 2: «ترحيل:
+            # fx_rate_pinned على pending_deposits — نمط الترحيلات القائمة») —
+            # تحديث الجرد بإسناد، لا تمرير فشل.]
+            "0018_fx_rate_pinned.sql",  # [V19/PHASE_2 — سعر الرحلة المثبّت]
         ], f"مخزن الترحيلات انحرف: {migrations}"
 
     def test_schema_snapshot_carries_p3v2_columns(self):

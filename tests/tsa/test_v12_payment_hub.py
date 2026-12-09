@@ -23,7 +23,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from database.constants import UserRole
 from database.models import User
-from modules.admin.handlers import admin_tsa
+from modules.admin.handlers import admin_pay
 from services.tsa_client import SETTINGS_KEY_TSA_API_KEY
 from utils.security import encrypt_value
 
@@ -114,7 +114,7 @@ async def test_2_matrix_blocked_names_exact_items(monkeypatch):
     await set_kv(monkeypatch, {"tsa_auto_deposit_enabled": "true",
                                "tsa_syriatel_enabled": "true"})
     cb = FakeCb("tsaadm:main")
-    await admin_tsa.tsa_admin_main(cb, make_admin())
+    await admin_pay.tsa_admin_main(cb, make_admin())
     text = cb.message.edit_text.await_args.args[0]
     assert "رقم سيريتيل" in text
     assert "مفتاح TSA" in text
@@ -131,7 +131,7 @@ async def test_3_matrix_ready_line(monkeypatch):
         "tsa_syriatel_gsm": "0992601782",
         "tsa_syriatel_cash_code": "00293687"})
     cb = FakeCb("tsaadm:main")
-    await admin_tsa.tsa_admin_main(cb, make_admin())
+    await admin_pay.tsa_admin_main(cb, make_admin())
     text = cb.message.edit_text.await_args.args[0]
     assert "التلقائي يعمل فوراً" in text
     buttons = [t for t, _ in parse_kb(cb)]
@@ -144,7 +144,7 @@ async def test_4_matrix_disabled_means_no_noise(monkeypatch):
     monkeypatch.setenv("TSA_API_KEY", "tsa-key-for-test")
     await set_kv(monkeypatch, {"tsa_auto_deposit_enabled": "true"})
     cb = FakeCb("tsaadm:main")
-    await admin_tsa.tsa_admin_main(cb, make_admin())
+    await admin_pay.tsa_admin_main(cb, make_admin())
     text = cb.message.edit_text.await_args.args[0]
     assert "عنوان شام كاش" not in text        # لا نواقص لمزوّد لا يستخدمه
     assert "غير مفعّل" in text
@@ -157,22 +157,33 @@ async def test_5_hub_rows_methods_queues_no_bloat(monkeypatch):
     الأرصدة المستقل أُزيل (التحديث داخل شاشة الأرصدة) — تقليص الأزرار."""
     await set_kv(monkeypatch, {})
     cb = FakeCb("tsaadm:main")
-    await admin_tsa.tsa_admin_main(cb, make_admin())
+    await admin_pay.tsa_admin_main(cb, make_admin())
     callbacks = [c for _, c in parse_kb(cb)]
-    assert "adm_paym" in callbacks             # الطرق داخل البوابة
+    # [V18.1/F6-1 — تحديث التوقع بإسناد إعادة الهيكلة المأمورة في خطة
+    # V18.1 (F6-2)، ليس تمريراً لفشل] الطرق والمفاتيح انتقلا من البوابة
+    # إلى شاشة «⚙️ إعدادات الدفع» الفرعية (7 صفوف بدل 16 — شكوى ميدانية 6)
+    assert "adm_paym" not in callbacks          # الطرق صارت في الإعدادات
+    assert any("tsaadm:settings" in c for c in callbacks)  # باب الإعدادات
     assert any("queues" in c for c in callbacks)
-    assert any("tsaadm:keys" in c for c in callbacks)
     assert any("tsaadm:balances" in c for c in callbacks)
     assert not any("refresh_bal" in c for c in callbacks)   # دُمج داخل الأرصدة
     assert not any("pending" in c for c in callbacks)       # دُمج في الطوابير
     assert not any(":wd" in c for c in callbacks)
-
-
-async def test_5b_queues_menu_lists_three_queues(monkeypatch):
-    """قائمة الطوابير تفتح الثلاثة القائمة (معلقة/تحقق/سحوبات) بلا تغيير
-    سلوكي في شاشاتها."""
+    # والشاشة الفرعية تفتح الطرق والمفاتيح
     from utils.callback_factories import TsaAdminCallback
-    from modules.admin.handlers import admin_tsa as mod
+    cb2 = FakeCb("tsaadm:settings")
+    await admin_pay.pay_settings_screen(
+        cb2, TsaAdminCallback(action="settings"), make_admin(), None)
+    sub = [c for _, c in parse_kb(cb2)]
+    assert "adm_paym" in sub                   # الطرق داخل الإعدادات
+    assert any("tsaadm:keys" in c for c in sub)  # المفاتيح داخل الإعدادات
+
+
+async def test_5b_queues_menu_lists_two_queues(monkeypatch):
+    """قائمة الطوابير تفتح الاثنين القائمة (معلقة/تحقق) بلا تغيير سلوكي
+    في شاشاتها. [V18/PHASE_1/O-1] طابور السحب الثالث حُذف مع الميزة."""
+    from utils.callback_factories import TsaAdminCallback
+    from modules.admin.handlers import admin_pay as mod
     await set_kv(monkeypatch, {})
     cb = FakeCb("tsaadm:queues")
     await mod.tsa_queues_menu(
@@ -180,7 +191,7 @@ async def test_5b_queues_menu_lists_three_queues(monkeypatch):
     callbacks = [c for _, c in parse_kb(cb)]
     assert any("tsaadm:pending" in c for c in callbacks)
     assert any("tsaadm:review" in c for c in callbacks)
-    assert any("tsaadm:wd" in c for c in callbacks)
+    assert not any("tsaadm:wd" in c for c in callbacks)  # حُذف مع السحب
     assert any("tsaadm:main" in c for c in callbacks)
 
 
@@ -213,66 +224,104 @@ class _State:
         self._data.update(kw)
 
 
+
+
+def _agg_screen_cb():
+    """كولباك بمواصفات CallbackQuery الحقيقية — بوابة isinstance في
+    _display_payment_methods_list (edit_message=True) تقبلها (عدة V20-P6)."""
+    from aiogram import types as _aiogram_types
+    from unittest.mock import MagicMock
+    cb = MagicMock(spec=_aiogram_types.CallbackQuery)
+    cb.data = "adm_paym"
+    cb.message = MagicMock()
+    cb.message.edit_text = AsyncMock()
+    return cb
+
+
 async def test_7_method_add_followup_names_missing(monkeypatch):
-    """إضافة طريقة سيريتيل مع مزوّد ناقص → رسالة فورية تسمّي النواقص
-    بأزرار إكمال (الحسابات/المزوّد/البوابة) — جذر بلاغ المالك: أول إحاطة
-    كانت تصل من رسالة الزبون «الشحن التلقائي غير متاح»."""
+    """إضافة طريقة سيريتيل مع مزوّد ناقص → النواقص مسمّاة أمام الأدمن.
+
+    [V20-P6/O-8 · D-8 — تحديث التوقع بإسناد حذف مسار اختيار النوع، لا
+    تمرير فشل]: إرشاد الجاهزية (رسالة متابعة بعد admin_add_pay_code —
+    المسار حُذف نهائياً) صار **ضمنياً في الشاشة المجمَّعة**: حالة كل قدرة
+    بمقياس deposit_readiness نفسه تُعرض في نص الشاشة من أول فتح — جذر
+    بلاغ المالك قائم (أول إحاطة كانت تصل من رسالة الزبون «الشحن
+    التلقائي غير متاح»)."""
     import handlers.payments  # noqa: F401 — الأب أولاً (استيراد دائري معروف)
-    from handlers.payments_code import admin_add_pay_code
+    from handlers import payments as pay_mod
     monkeypatch.delenv("TSA_API_KEY", raising=False)
     await set_kv(monkeypatch, {})
-    from handlers import payments_code
-    monkeypatch.setattr(payments_code.payment_service, "add_payment_method",
-                        AsyncMock(return_value=MagicMock(id=9)))
-    cb = FakeCb("ap_code_syriatel")
-    state = _State({"name": "سريتيل كاش", "description_ar": "وصف"})
-    await admin_add_pay_code(cb, state, make_admin())
-    texts = [str(c.args[0]) for c in cb.message.answer.await_args_list]
-    followup = "\n".join(texts)
-    assert "ينقص" in followup
-    assert "مفتاح TSA" in followup
-    markup = cb.message.answer.await_args_list[-1].kwargs.get("reply_markup")
+
+    async def _no_methods(only_active=False):
+        return []
+    monkeypatch.setattr(pay_mod.payment_service, "get_all_payment_methods",
+                        staticmethod(_no_methods))
+    cb = _agg_screen_cb()
+    await pay_mod._display_payment_methods_list(cb, make_admin(),
+                                               edit_message=True)
+    text = cb.message.edit_text.await_args.args[0]
+    assert "نواقص" in text                        # مفردات الشاشة المجمَّعة (apa_not_ready)
+    assert "مفتاح TSA" in text                    # النواقص مسمّاة (نفس المقياس)
+    markup = cb.message.edit_text.await_args.kwargs["reply_markup"]
     buttons = [b.callback_data
                for row in markup.inline_keyboard for b in row]
-    assert any("tsaadm:accounts" in c for c in buttons)
-    assert any("provider:syriatel" in c for c in buttons)
-    assert any("tsaadm:main" in c for c in buttons)
+    assert any("provider:syriatel" in c for c in buttons)   # شاشة المزوّد للاكمال
+    assert any("provider:sham" in c for c in buttons)
+    assert any("keys" in c for c in buttons)       # USDT → مفاتيح
 
 
 async def test_8_method_add_followup_ready(monkeypatch):
-    """ضبط مكتمل → رسالة «جاهز» بلا نواقص."""
+    """ضبط مكتمل → الشاشة المجمَّعة تقول «جاهزة ⚡» بلا نواقص.
+
+    [V20-P6/O-8 · D-8 — تحديث التوقع بإسناد حذف مسار اختيار النوع]: نفس
+    عقد الجاهزية (المقياس الواحد) يُقرأ الآن من نص الشاشة المجمَّعة."""
     import handlers.payments  # noqa: F401 — الأب أولاً (استيراد دائري معروف)
-    from handlers.payments_code import admin_add_pay_code
+    from handlers import payments as pay_mod
     monkeypatch.setenv("TSA_API_KEY", "tsa-key-for-test")
     await set_kv(monkeypatch, {
         "tsa_auto_deposit_enabled": "true", "tsa_syriatel_enabled": "true",
         "tsa_auto_paused": "false",
         "tsa_syriatel_gsm": "0992601782",
         "tsa_syriatel_cash_code": "00293687"})
-    from handlers import payments_code
-    monkeypatch.setattr(payments_code.payment_service, "add_payment_method",
-                        AsyncMock(return_value=MagicMock(id=9)))
-    cb = FakeCb("ap_code_syriatel")
-    state = _State({"name": "سريتيل كاش", "description_ar": "وصف"})
-    await admin_add_pay_code(cb, state, make_admin())
-    texts = [str(c.args[0]) for c in cb.message.answer.await_args_list]
-    followup = "\n".join(texts)
-    assert "جاهز" in followup and "ينقص" not in followup
+
+    async def _no_methods(only_active=False):
+        return []
+    monkeypatch.setattr(pay_mod.payment_service, "get_all_payment_methods",
+                        staticmethod(_no_methods))
+    cb = _agg_screen_cb()
+    await pay_mod._display_payment_methods_list(cb, make_admin(),
+                                               edit_message=True)
+    text = cb.message.edit_text.await_args.args[0]
+    assert "جاهزة ⚡" in text and "ينقص" not in text
 
 
 async def test_8b_method_manual_code_no_followup(monkeypatch):
-    """الطرق اليدوية (بلا كود) بلا إرشاد — عقد R13 كما هو."""
+    """الطرق اليدوية (بلا كود) بلا إرشاد جاهزية — عقد R13 كما هو.
+
+    [V20-P6/O-8 · D-8 — تحديث التوقع بإسناد حذف مسار اختيار النوع]: صف
+    اليدوية في الشاشة المجمَّعة يظهر بلا «جاهزة/ينقص» (الجاهزية عقد
+    القدرات التلقائية حصراً)."""
     import handlers.payments  # noqa: F401 — الأب أولاً (استيراد دائري معروف)
-    from handlers.payments_code import admin_add_pay_code
+    from handlers import payments as pay_mod
+    from types import SimpleNamespace
     await set_kv(monkeypatch, {})
-    from handlers import payments_code
-    monkeypatch.setattr(payments_code.payment_service, "add_payment_method",
-                        AsyncMock(return_value=MagicMock(id=9)))
-    cb = FakeCb("ap_code_none")
-    state = _State({"name": "حوالة يدوية", "description_ar": "وصف"})
-    await admin_add_pay_code(cb, state, make_admin())
-    texts = [str(c.args[0]) for c in cb.message.answer.await_args_list]
-    assert len(texts) == 1                     # رسالة النجاح فقط
+
+    manual = SimpleNamespace(
+        id=6, name="حوالة يدوية", code=None, is_active=True,
+        description_ar="", description_en="")
+
+    async def _manual_only(only_active=False):
+        return [manual]
+    monkeypatch.setattr(pay_mod.payment_service, "get_all_payment_methods",
+                        staticmethod(_manual_only))
+    cb = _agg_screen_cb()
+    await pay_mod._display_payment_methods_list(cb, make_admin(),
+                                               edit_message=True)
+    text = cb.message.edit_text.await_args.args[0]
+    manual_line = next(ln for ln in text.split("\n") if "حوالة يدوية" in ln)
+    assert manual_line.startswith("✅")           # صف اليدوية كما كان
+    # لا إرشاد جاهزية على صف اليدوية نفسه (عقد القدرات حصراً — R13)
+    assert "نواقص" not in manual_line and "جاهزة" not in manual_line
 
 
 # ── 5: الإدخال الموحّد للحساب — «الرقم • الكود» برسالة واحدة ──────────────────
@@ -286,8 +335,8 @@ class _Msg:
 async def test_9_account_combined_single_message(monkeypatch):
     """«0992601782 • 00293687» برسالة واحدة → الحساب محفوظ فوراً (يفك
     التباس المالك: أدخل القيمتين متبادلتين في الخطوتين)."""
-    import modules.admin.handlers.admin_tsa_setup  # noqa: F401 — الأب أولاً
-    from modules.admin.handlers import admin_tsa_accounts as acc
+    import modules.admin.handlers.admin_pay_setup  # noqa: F401 — الأب أولاً
+    from modules.admin.handlers import admin_pay_accounts as acc
     values: dict = {}
     await set_kv(monkeypatch, values)
     state = _State({"acc": None})
@@ -301,9 +350,9 @@ async def test_9_account_combined_single_message(monkeypatch):
 
 async def test_9b_account_single_number_still_two_steps(monkeypatch):
     """رقم وحيد صحيح → المسار التسلسلي القائم (يطلب الكود) — توافق خلفي."""
-    import modules.admin.handlers.admin_tsa_setup  # noqa: F401 — الأب أولاً
-    from modules.admin.handlers import admin_tsa_accounts as acc
-    from modules.admin.handlers.admin_tsa_setup import TsaSetupState
+    import modules.admin.handlers.admin_pay_setup  # noqa: F401 — الأب أولاً
+    from modules.admin.handlers import admin_pay_accounts as acc
+    from modules.admin.handlers.admin_pay_setup import TsaSetupState
     values: dict = {}
     await set_kv(monkeypatch, values)
     state = _State({})
@@ -320,8 +369,8 @@ async def test_9b_account_single_number_still_two_steps(monkeypatch):
 async def test_9c_account_swapped_input_rejected(monkeypatch):
     """بلاغ المالك حرفياً: أرسل الكود مكان الرقم («00293687») → رفض صريح
     (لم يكن يتقدم/يتراجع غامضاً)."""
-    import modules.admin.handlers.admin_tsa_setup  # noqa: F401 — الأب أولاً
-    from modules.admin.handlers import admin_tsa_accounts as acc
+    import modules.admin.handlers.admin_pay_setup  # noqa: F401 — الأب أولاً
+    from modules.admin.handlers import admin_pay_accounts as acc
     values: dict = {}
     await set_kv(monkeypatch, values)
     state = _State({})

@@ -27,8 +27,8 @@ EXPECTED_TABLES = frozenset({
     "sms_orders",
     # [PHASE_14 — 0011] جدول طلبات خدمات السوشيال ميديا (ميزة SMM PRO — v2)
     "smm_orders",
-    # [PLAN_TSA v2.0 / PHASE_18 — 0015] جدول طلبات السحب (ADR-0025)
-    "withdrawal_requests",
+    # [V18 / PHASE_5 — 0017] جدول طلبات شحن الرصيد (بديل withdrawal_requests)
+    "recharge_requests",
 })
 
 # Runner-owned bookkeeping table — expected but not part of the ORM set.
@@ -102,19 +102,26 @@ EXPECTED_SCHEMA: dict[str, dict[str, str]] = {
                          # [PLAN_TSA v2.0 / PHASE_15 — 0014] أعمدة الدفع التلقائي (D4)
                          "provider": _S, "external_tx_id": _S,
                          "currency": _S, "raw_amount_text": _S,
-                         "fx_rate_used": _S, "track_id": _S,
-                         "crypto_address": _S, "expires_at": _T,
+                         "fx_rate_used": _S,
+                         # [V18/PHASE_5 — 0017] track_id/expires_at حُذفا مع
+                         # white-label · crypto_address = العنوان الثابت (TXID)
+                         "crypto_address": _S,
+                         # [TH-4-FIX / V16 — 0016] حساب سيريتيل المختار للتناوب
+                         "provider_gsm": _S,
+                         # [V19 / PHASE_2 / D-4 — 0018] السعر المثبّت للرحلة
+                         "fx_rate_pinned": _S,
                          "created_at": _T, "updated_at": _T},
     "payment_methods": {"id": _I, "name": _S, "description_ar": _S,
                         "description_en": _S, "is_active": _O,
                         # [PLAN_TSA v2.0 / PHASE_15 — 0014 / D3] كود الطريقة
                         "code": _S,
                         "updated_at": _T},
-    "withdrawal_requests": {
-        "id": _I, "user_id": _B, "amount_cents": _B, "provider": _S,
-        "destination": _S, "resolved_name": _S, "tx_ref": _S,
-        "status": _S, "admin_id": _B, "failure_reason": _S,
-        "processed_at": _T, "created_at": _T, "updated_at": _T},
+    "recharge_requests": {
+        "id": _I, "user_id": _B, "provider": _S, "source": _S,
+        "category": _S, "charged_cents": _B, "cost_amount": _N,
+        "target_gsm": _S, "idempotency_key": _S, "ref": _S,
+        "status": _S, "failure_reason": _S,
+        "processed_at": _T, "created_at": _T},
     "inventory_items": {"id": _I, "product_id": _I, "item_data": _S,
                         "status": _E, "order_id": _I, "created_at": _T,
                         "sold_at": _T, "updated_at": _T},

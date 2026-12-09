@@ -116,7 +116,7 @@ class PermissionService:
         # هي manage_products (نفس ما يفحصه المعالج داخلياً في admin_providers.py).
         'admin_menu:providers': 'manage_products',
         # [PLAN_TSA v2.0 / PHASE_15 — 15-د-3] زر «💳 الدفع التلقائي» في القائمة
-        # الرئيسية — manage_store (نفس ما يفحصه المعالج في admin_tsa.py).
+        # الرئيسية — manage_store (نفس ما يفحصه المعالج في admin_pay.py).
         'admin_menu:tsa': 'manage_store',
         # بادئة ProviderCallback (utils/callback_factories.py:70 prefix="adm_prov").
         # تسجيل البادئة وحدها كافٍ لأن get_permission_for_callback يطبق
@@ -173,8 +173,16 @@ class PermissionService:
         'ac_': 'manage_products',
         'ap_': 'manage_payment_methods',
         'ap_add': 'manage_payment_methods',      # كانت غائبة → تمر بدون فحص صلاحيات
-        'ap_del_': 'manage_payment_methods',     # 
-        'ap_edit_': 'manage_payment_methods',    # 
+        'ap_del_': 'manage_payment_methods',     #
+        'ap_edit_': 'manage_payment_methods',    #
+        # [V19/PHASE_4/D-7 — RBAC-SYNC] شاشات الطرق المنفصلة: apa_* (شاشة
+        # الطرق التلقائية وزر إنشاء طريقة الزبائن) — بادئة مستقلة عن ap_
+        # (المعالج يفحص manage_payment_methods داخلياً بنفسه — تطابق حرفي).
+        'apa_': 'manage_payment_methods',
+        # [V19/PHASE_4/D-7 — RBAC-SYNC] زر ترويسة مجموعة قائمة طرق الدفع
+        # للزبون (dep_method_group_none) — placeholder غير قابل للنقر بنمط
+        # noop/none: معالجه يجيب ضغطة صامتة فقط (لا فعل إداري).
+        'dep_method_group_none': None,
         'coupon_': 'manage_coupons',
         'adm_m_': 'manage_store',
         'dep_admin:': 'manage_users',
@@ -380,7 +388,7 @@ class PermissionService:
         # داخل المعالجات — عرف my_order) — مسجلة هنا وفي USER_BROWSE_PREFIXES
         # معاً (عرف RBAC-SYNC-FIX).
         'tsa_net:':                  None,   # TsaNetCallback — اختيار شبكة الكريبتو (BEP20/ERC20/SOL)
-        'depcry:':                   None,   # CryptoDepositCallback — cancel/retry (حرس الحالة داخل المعالج)
+        'depcry:':                   None,   # [V18/PHASE_4] متقاعدة (رحلة white-label حُذفت) — يسقطها fallback_buttons برسالة انتهاء الصلاحية
         'whis:':                     None,   # WalletHistoryCallback — معاملاتي (فحص الملكية داخل المعالج)
         # [RBAC-SYNC-FIX — فخ V3-N1 عينهما] كولباكا نصيان حرفيان داخل FSM
         # المستخدم نفسه (رحلة الإيداع التلقائي ورحلة الشحن) — مسجلان هنا وفي
@@ -392,9 +400,14 @@ class PermissionService:
         # وفي USER_BROWSE_PREFIXES معاً كعرف RBAC-SYNC-FIX.
         'tsa_curr_syp':               None,   # زر «ل.س» في خطوة اختيار العملة
         'tsa_curr_usd':               None,   # زر «$» في خطوة اختيار العملة
-        # [PHASE_18 / 18-ي] رحلة سحب المستخدم + طابور الأدمن
-        'wd:':                       None,   # WdCallback — رحلة السحب (الحارس الفعلي payout_enabled داخل المعالج — OD-2)
-        'wdadm:':                    'manage_store',   # طابور السحب — الأفعال المالية تعاد فحصها داخلياً manage_users
+        # [V18 / PHASE_9 / R-3] مدخلا wd:/wdadm: أُزيلا مع صيد legacy_buttons
+        # (كما تنص الخطة) — الضغطات القديمة يسقطها حرس الكولباكات اليتيمة.
+        # [V18/PHASE_4] رحلة USDT-TXID: أزرار المستخدم العامة داخل رحلته
+        # (الملكية/الحالة تُفحص داخل المعالجات — عرف RBAC-SYNC-FIX).
+        'txidcopy:':                 None,   # نسخ عنوان المحفظة (toast)
+        'txidret':                   None,   # إعادة إدخال رقم العملية
+        # [V18/PHASE_6] رحلة فئات الشحن (قدرة المزوّد — خاملة على TSA)
+        'rechcat:':                  None,   # RechCatCallback — اختيار الفئة
         'proxy_main':                 None,   # legacy_buttons router
         'proxy:':                     None,   # legacy_buttons router
         'proxy_buy:':                 None,   # legacy_buttons router

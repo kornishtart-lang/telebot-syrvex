@@ -85,7 +85,10 @@ def _stub_recharge(monkeypatch, recharge_outcome: str = "COMPLETED"):
         fee = None
         detail = "stub"
 
-    async def fake_recharge(user, to_gsm, cents, client=None):
+    async def fake_recharge(user, to_gsm, cents, client=None, **kw):
+        # [V18/PHASE_6] **kw: توقيع execute_recharge اتسع (category/
+        # idempotency_key/source — قدرة الفئات D-10/D-11) — عدّاد النداء
+        # وحده موضوع البرهان ولا توقع سلوكي هنا تغيّر (بوابة الانحدار 11).
         counters["recharge"] += 1
         return _RechResult()
 

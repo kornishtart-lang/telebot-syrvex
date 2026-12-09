@@ -6,8 +6,6 @@
     حارس محاولات → find_tx خارج أي جلسة DB (CORE-020) → فرز (DUP/
     NOT_FOUND/RATE_LIMITED/UPSTREAM/VERIFIED) → قرارات D13/D14 → الظل D9
     → القيد الذري D7 (complete_auto_verified_deposit).
-  * apply_crypto_webhook — [16-5] القيد على received_amount لا amount
-    (المواصفة §4.3 CRITICAL) — مفصولة بملف شقيق (حد 500).
   * queue_manual_fallback — [D20] قناة نصية بأزرار الحسم القائمة
     (المسار اليدوي شبكة الأمان الدائمة — F-1→F-19).
   * القاطع D10: عدّاد Redis tsa:upstream_fails (TTL ساعة) — عند 5 →
@@ -22,36 +20,56 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
-from utils.security import esc
-from typing import Any, Optional
+from typing import Optional
 
-from services.tsa_client import (
+from services.payments.policy import (  # [V18/PHASE_10/D-3] بيتها المحايد
     TSA_CIRCUIT_THRESHOLD,
     TSA_CIRCUIT_TTL_S,
     TSA_FIND_ATTEMPTS_PER_HOUR,
     TSA_NOT_FOUND_TRIES,
-    TsaClient,
-    get_tsa_client,
 )
-from services.tsa_errors import TsaRateLimitedError, TsaUpstreamError
-from utils.rate_limiter import check_rate_limit
+# [V18 / PHASE_4 / D-3] المحرك محايد: يستهلك واجهة PaymentProvider حصراً —
+# أخطاء TSA المترجمة تصل عبر شجرة payments.errors (تزدوج بالوراثة مع
+# tsa_errors فكل except قائم في الاختبارات/المستهلكين يبقى صحيحاً).
+from services.payments import (
+    ProviderRateLimitedError,
+    ProviderTransientError,
+)
+from services.payments.base import PaymentProvider
+from utils.rate_limiter import check_rate_limit, retry_after_seconds
 from utils.translations import get_text
 
 logger = logging.getLogger(__name__)
+
+# [V15-SPLIT] إشعارات قناة الأدمن فُصلت حرفياً إلى deposit_auto_notify.py
+# (حد الـ500 — لا تغيير سلوكي؛ Facade أعادة استيراد بالأسماء القديمة).
+from services.deposit_auto_notify import (  # noqa: F401,E402
+    _after_commit,
+    _audit_verify_event,
+    _queue_verified_row,
+    _send_channel_reject_reason,
+    _send_channel_verified_line,
+    _send_channel_verified_line_only,
+    close_not_found_3x,        # [V20-P5/D-6] إغلاق عدّاد not_found الموحّد
+    notify_auto_failed,
+    queue_manual_fallback,
+)
 
 # ── نتائج الفرز (مصفوفة §3-د — عقود مثبتة §11) ──────────────────────────
 OUTCOME_COMPLETED = "COMPLETED"             # قُيّد آلياً (D7)
 OUTCOME_DUP = "DUP"                         # مرجع مستخدم/سباق فهرس (F-6)
 OUTCOME_NOT_FOUND = "NOT_FOUND"             # found=false ({n} من 3 — F-1)
-OUTCOME_NOT_FOUND_FINAL = "NOT_FOUND_FINAL" # الثالثة → يدوي نهائي (F-2)
-OUTCOME_RATE_LIMITED = "RATE_LIMITED"       # 429 (F-3) أو حارس المحاولات
-OUTCOME_UPSTREAM = "UPSTREAM"               # 502/503 → يدوي (F-4/F-5)
+OUTCOME_NOT_FOUND_FINAL = "NOT_FOUND_FINAL" # الثالثة → إغلاق الرحلة (F-2 — V14)
+OUTCOME_RATE_LIMITED = "RATE_LIMITED"       # 429 المزوّد حصراً (F-3 — رسالة الخدمة)
+OUTCOME_USER_LIMITED = "USER_LIMITED"       # [V18.1/F3-3] حد المستخدم الداخلي (20/سا) — رسالة مستقلة عن 429
+OUTCOME_UPSTREAM = "UPSTREAM"               # 502/503 → إعادة تلقائية (F-4/F-5)
 OUTCOME_REJECTED_CHECK = "REJECTED_CHECK"   # أخفق الشرط الثلاثي (D12)
 OUTCOME_OLD_TX = "OLD_TX"                   # أقدم من نافذة الحداثة (F-7)
-OUTCOME_EUR_MANUAL = "EUR_MANUAL"           # EUR → يدوي (D13 — F-8)
+OUTCOME_EUR_MANUAL = "EUR_MANUAL"           # EUR → طابور أدمن (D13 — F-8)
 OUTCOME_OVER_CAP = "OVER_CAP"               # فوق سقف الفوري (F-9) → طابور
+OUTCOME_UNDERPAID_MIN = "UNDERPAID_MIN"     # [V19/PHASE_2/D-5] تحت الحد الأدنى التلقائي → طابور قرار (لا ائتمان أعمى تحت الحد)
 OUTCOME_SHADOW = "SHADOW"                   # الظل: بلا قيد (F-11 — D9)
-OUTCOME_ERROR = "ERROR"                     # استثناء → يدوي (F-18)
+OUTCOME_ERROR = "ERROR"                     # استثناء → إعادة تلقائية (F-18)
 
 
 async def is_auto_journey_ready(provider: str) -> bool:
@@ -76,23 +94,20 @@ async def is_auto_journey_ready(provider: str) -> bool:
 async def pick_syriatel_account() -> tuple[Optional[str], Optional[str]]:
     """[V8-JOURNEY-FIX] اختيار حساب سيريتيل للتناوب — يقرأه show_auto_intro:
 
-    الحسابات المؤهلة = الرئيسي (tsa_syriatel_gsm + tsa_syriatel_cash_code)
-    **و** الإضافية (tsa_syriatel_accounts) — بشرط اكتمال الثنائي (رقم+كود):
-    حساب بلا كود لا يُعرض للزبون (الرقم محجوب دوماً). التناوب دقيقة بدقيقة
-    (int(time)//60 % n — بلا حالة محفوظة بلا عدّاد بلا AuditLog spam) فيوزّع
-    الإيداعات على الحسابات (حد الإيداع الأقصى لكل حساب لدى سيريتيل — مطلب
-    المالك: حسابات الأصدقاء/الأقارب).
+    الحسابات المؤهلة = القائمة الموحدة ``syriatel_eligible_accounts``
+    ([V20-P2/D-3] — رئيسي + إضافية بثنائي مكتمل (رقم+كود) بلا تكرار؛
+    حساب بلا كود لا يُعرض للزبون — الرقم محجوب دوماً). التناوب دقيقة
+    بدقيقة (int(time)//60 % n — بلا حالة محفوظة بلا عدّاد بلا AuditLog
+    spam) فيوزّع الإيداعات على الحسابات (حد الإيداع الأقصى لكل حساب لدى
+    سيريتيل — مطلب المالك: حسابات الأصدقاء/الأقارب).
+
+    [V20-P2/D-2 — O-3] يُستدعى **مرة واحدة لكل رحلة** من show_auto_intro
+    (الثنائي الكامل يُخزَّن في FSM) — إعادة العرض داخل نفس الرحلة (زر
+    تغيير المبلغ) لا تعيد الاختيار: تناوب بين الرحلات حصراً، وضمن
+    الرحلة الواحدة الكود لا يتبدل مهما غيّر الزبون المبلغ.
     """
-    from services.settings_service import settings_service as _ss
-    primary_gsm = await _ss.get_tsa_syriatel_gsm()
-    primary_code = await _ss.get_tsa_syriatel_cash_code()
-    entries: list[tuple[str, str]] = []
-    if primary_gsm and primary_code:
-        entries.append((primary_gsm, primary_code))
-    for acc in await _ss.get_tsa_syriatel_accounts():
-        gsm, code = str(acc.get("gsm") or ""), str(acc.get("code") or "")
-        if gsm and code and (gsm, code) not in entries:
-            entries.append((gsm, code))
+    from services.deposit_readiness import syriatel_eligible_accounts
+    entries = await syriatel_eligible_accounts()
     if not entries:
         return None, None
     idx = int(time.time() // 60) % len(entries)
@@ -115,6 +130,11 @@ class AutoVerifyResult:
     mismatch: bool = False                  # ادعى ≠ فعلي (F-10 — يُقيَّد الفعلي)
     claimed_cents: Optional[int] = None
     verified: bool = False                  # تحقق API ناجح (للظل/الطوابير)
+    # ── [V19/PHASE_2/D-5] سياسة الناقص/الزائد الصريحة ──
+    amount_status: str = "clean"            # clean | underpaid | overpaid
+    amount_diff: str = ""                   # الفرق بعملة المقارنة (عرض)
+    claimed_display: str = ""               # الادعاء بعملته الأصلية (عرض)
+    fx_pinned_fell_back: bool = False       # سقط للسعر الحالي (عمر > نافذة ساعتين)
 
 
 def _circuit_redis():
@@ -161,85 +181,18 @@ async def record_upstream_failure(bot=None) -> int:
     return count
 
 
-async def _compute_syp_usd_cents(amount_syp: Decimal) -> tuple[Optional[int], Optional[str]]:
-    """[D13 — الصيغة المصححة C-3] syp_per_usd = Decimal(dollar_rate)/100
-    (المخزَّن ×100) ثم usd_cents = (amount_syp*100/syp_per_usd) بـ
-    ROUND_HALF_UP. أمثلة مرجعية محسوبة: 8500 SYP بسعر 12500 → 68 سنتاً ·
-    8500/13000 → 65 · 482500/12500 → 3860. fx_rate_used = str(syp_per_usd)."""
-    from services.settings_service import settings_service
-    rate_raw = await settings_service.get_dollar_rate()
-    syp_per_usd = Decimal(str(rate_raw)) / Decimal("100")
-    if syp_per_usd <= 0:
-        logger.error("TSA: dollar_rate غير صالح (%s) — تحويل يدوي", rate_raw)
-        return None, None
-    usd_cents = int((amount_syp * Decimal("100") / syp_per_usd).quantize(
-        Decimal("1"), rounding=ROUND_HALF_UP))
-    return usd_cents, str(syp_per_usd)
-
-
-async def queue_manual_fallback(
-    deposit, bot, lang: str = "ar", reason_key: str = "tsaadm_channel_fallback",
-    reason_fmt: Optional[dict] = None,
-) -> None:
-    """[POLICY:fail-closed] [D20 / F-4] رسالة قناة **نصية** (لا صور) بأزرار
-    الحسم القائمة get_deposit_verification_keyboard — نفس أزرار اليوم، صفر
-    تعلم جديد للأدمن. admin_message_id يُحدَّث بمعرف الرسالة النصية."""
-    if bot is None:
-        return
-    from config.settings import LOG_CHANNEL_ID
-    if not LOG_CHANNEL_ID:
-        return
-    from utils.keyboards import get_deposit_verification_keyboard
-    from database.manager import db_manager
-    try:
-        amount_cents = int(deposit.amount_cents or 0)
-        text = get_text(
-            reason_key, lang,
-            id=deposit.id, amount=f"{amount_cents / 100:.2f}",
-            **(reason_fmt or {}))
-        admin_msg = await bot.send_message(
-            LOG_CHANNEL_ID, text,
-            reply_markup=get_deposit_verification_keyboard(
-                deposit.id, amount_cents, lang),
-            parse_mode="HTML")
-        await db_manager.update_pending_deposit_admin_msg(
-            deposit.id, admin_msg.message_id)
-        await db_manager.add_audit_log(
-            admin_id=None, action="TSA_FALLBACK_MANUAL", target_type="DEPOSIT",
-            target_id=str(deposit.id), details=f"سبب التحويل اليدوي: {reason_key}")
-    except Exception as exc:
-        logger.error("TSA: فشل إرسال رسالة التحويل اليدوي للقناة: %s", exc)
-
-
-async def _send_channel_verified_line(deposit, tx, final_cents: int,
-                                      currency: str, tx_id: str,
-                                      bot, shadow: bool = False) -> None:
-    """[D9/D20] سطر القناة للتحقق الناجح + بانر الظل إن كان — رسالة نصية
-    بأزرار الحسم القائمة (الظل: الاعتماد النهائي بيد الأدمن دائماً)."""
-    if bot is None:
-        return
-    from config.settings import LOG_CHANNEL_ID
-    if not LOG_CHANNEL_ID:
-        return
-    from utils.keyboards import get_deposit_verification_keyboard
-    from database.manager import db_manager
-    try:
-        lang = "ar"
-        text = get_text(
-            "tsaadm_channel_verified_line", lang,
-            amount=f"{final_cents / 100:.2f}", currency=currency or "",
-            tx_id=esc(str(tx_id)[:64]), datetime=tx.datetime_text if tx else "")
-        if shadow:
-            text += "\n" + get_text("tsaadm_channel_shadow_banner", lang)
-        admin_msg = await bot.send_message(
-            LOG_CHANNEL_ID, text,
-            reply_markup=get_deposit_verification_keyboard(
-                deposit.id, int(final_cents), lang),
-            parse_mode="HTML")
-        await db_manager.update_pending_deposit_admin_msg(
-            deposit.id, admin_msg.message_id)
-    except Exception as exc:
-        logger.error("TSA: فشل إرسال سطر القناة للتحقق الناجح: %s", exc)
+def _as_provider(client) -> PaymentProvider:
+    """توافق الحقن: TsaClient خام (اختبارات V16 القائمة) يُغلَّف في
+    TSAProvider فوراً — الترجمة والتطبيع موحّدان (D-4) بلا تعديل توقعات
+    أي حارس قائم (قاعدة PHASE_9 الصارمة)."""
+    from services.payments.providers.tsa import TSAProvider
+    if isinstance(client, PaymentProvider):
+        return client
+    provider = TSAProvider()
+    if client is not None:
+        provider._injected_client = client
+        provider._client = lambda self=provider, c=client: c  # type: ignore[method-assign]
+    return provider
 
 
 async def verify_and_credit(
@@ -248,8 +201,9 @@ async def verify_and_credit(
     user,
     bot=None,
     attempt: int = 1,
-    client: Optional[TsaClient] = None,
+    client: Optional[PaymentProvider] = None,
     gsm: Optional[str] = None,
+    system: bool = False,
 ) -> AutoVerifyResult:
     """[POLICY:fail-closed] [15-ج-4] المحرك — خريطة §5-ب حرفياً.
 
@@ -258,7 +212,13 @@ async def verify_and_credit(
     بترتيب القفل الموحد Deposit→User (D7/C-2).
 
     [V8-JOURNEY-FIX] ``gsm`` اختياري: حساب سيريتيل الذي اختير للتناوب عند بدء
-    الرحلة (يُخزَّن في FSM) — التحقق يقع على الحساب الصحيح لا الرئيسي حصراً.
+    الرحلة (يُخزَّن في FSM **وعلى الصف** — TH-4) — التحقق يقع على الحساب
+    الصحيح لا الرئيسي حصراً.
+
+    [H-4-FIX] ``system=True`` (مسار المصالحة/الإعادة النظامية): يتخطى حارس
+    محاولات المستخدم — الحارس مضاد سبام المستخدمين لا يجب أن يخنق
+    «ضمانة الملاذ الأخير» للمصالحة (كانت تتجاهل RATE_LIMITED بصمت وتُهمِل
+    النتيجة فتبقى الصفوف معلقة بلا تحقق فعلي).
     """
     from database.manager import db_manager
     from services.settings_service import settings_service
@@ -275,57 +235,94 @@ async def verify_and_credit(
         result.tx_id = tx_id
         return result
 
-    # ── حارس المحاولات: 6 محاولات find_tx لكل مستخدم/ساعة (R-5)
-    if not await check_rate_limit(
+    # ── حارس المحاولات: [V18.1/F3-3 — استبدال A-3 بقرار F-O7] 20 محاولة
+    # find_tx لكل مستخدم/ساعة + الوقت المتبقي **الحقيقي** (كان مصلّباً 3600)
+    # + نتيجة مستقلة USER_LIMITED يميز «حدّي أنا» عن «الخدمة معطلة» (429).
+    # [H-4-FIX] ``system`` (المصالحة/إعادة التحقق النظامية) يتخطاه — الحارس
+    # مضاد سبام المستخدمين لا يخنق ضمانة الملاذ الأخير للمصالحة.
+    if not system and not await check_rate_limit(
             f"tsa_find:{user.telegram_id}",
             TSA_FIND_ATTEMPTS_PER_HOUR, 3600):
-        result.outcome = OUTCOME_RATE_LIMITED
-        result.retry_after = 3600
+        result.outcome = OUTCOME_USER_LIMITED
+        # الوقت المتبقي الحقيقي حتى تحرر أقدم محاولة (بسقف 3600 ودنيا 30)
+        remaining = await retry_after_seconds(
+            f"tsa_find:{user.telegram_id}", 3600)
+        result.retry_after = max(30, min(3600, int(remaining or 60)))
         return result
 
-    tsa = client or get_tsa_client()
+    pay_provider = _as_provider(client) if client else None
+    if pay_provider is None:
+        from services.payments import get_payment_provider
+        pay_provider = await get_payment_provider()
     tx = None
     try:
-        # ── نداء API خارج أي جلسة DB (CORE-020)
-        if provider == "tsa_syriatel":
-            tx = await tsa.find_syriatel_tx(tx_id, gsm=gsm)
-            if tx is None and tsa.last_reject_reason:
+        # ── نداء API خارج أي جلسة DB (CORE-020) — عبر الواجهة المحايدة (D-3)
+        if provider.endswith("syriatel"):
+            tx = await pay_provider.find_syriatel_tx(tx_id, gsm or "")
+            reject = getattr(pay_provider, "last_reject_reason", None)
+            if tx is None and reject:
                 result.outcome = OUTCOME_REJECTED_CHECK
-                result.reject_reason = tsa.last_reject_reason
+                result.reject_reason = reject
                 result.tx_id = tx_id
-                await _send_channel_reject_reason(deposit, tx_id, tsa.last_reject_reason, bot)
+                await _send_channel_reject_reason(deposit, tx_id, reject, bot)
                 return result
         else:
-            tx = await tsa.find_sham_tx(tx_id)
-    except TsaRateLimitedError as exc:
+            tx = await pay_provider.find_sham_tx(tx_id, "")
+    except ProviderRateLimitedError as exc:
         result.outcome = OUTCOME_RATE_LIMITED
         result.retry_after = exc.retry_after
         result.tx_id = tx_id
         return result
-    except TsaUpstreamError as exc:
-        # F-4/F-5: عدّاد القاطع++ ثم تحويل يدوي
-        fails = await record_upstream_failure(bot)
-        result.outcome = OUTCOME_UPSTREAM
+    except ProviderTransientError as exc:
+        # F-4/F-5 [V14-UNMIX]: عدّاد القاطع++ ثم **إعادة تلقائية** — الصف
+        # يبقى PENDING بعلامة TXTRY|{tx} (كتبها المعالج قبل النداء) فتتلقاه
+        # مهمة المصالحة كل 60ث — لا تحويل يدوي بلا تحقق (بلاغ المالك).
+        # [V18] عبر الواجهة: 502/503 مميزة بحمل status_code (ترجمة المزوّد).
+        if getattr(exc, "status_code", None) in (502, 503):
+            fails = await record_upstream_failure(bot)
+            result.outcome = OUTCOME_UPSTREAM
+            result.tx_id = tx_id
+            logger.error("TSA: 502/503 أثناء التحقق (عدّاد القاطع=%s): %s",
+                         fails, exc)
+            await _audit_verify_event(deposit, "TSA_UPSTREAM_RETRY_QUEUED",
+                                      f"502/503 — إعادة تلقائية للعملية {tx_id}")
+            return result
+        # بقية العابرة (مهلة/500): إعادة تلقائية عبر المصالحة — لا يدوي
+        result.outcome = OUTCOME_ERROR
         result.tx_id = tx_id
-        logger.error("TSA: 502/503 أثناء التحقق (عدّاد القاطع=%s): %s", fails, exc)
-        await queue_manual_fallback(deposit, bot)
+        logger.error("TSA: فشل عابر أثناء التحقق (إعادة عبر المصالحة): %s", exc)
+        await _audit_verify_event(deposit, "TSA_VERIFY_ERROR_RETRY_QUEUED",
+                                  f"فشل عابر — إعادة تلقائية للعملية {tx_id}")
         return result
     except Exception as exc:
-        # F-18: استثناء غير متوقع → يدوي fail-closed
+        # F-18 [V14-UNMIX]: استثناء غير متوقع → إعادة تلقائية عبر المصالحة
+        # (الصف PENDING بعلامة TXTRY) — لا تحويل يدوي.
         logger.error("TSA: استثناء غير متوقع أثناء التحقق: %s", exc, exc_info=True)
         result.outcome = OUTCOME_ERROR
         result.tx_id = tx_id
-        await queue_manual_fallback(deposit, bot)
+        await _audit_verify_event(deposit, "TSA_VERIFY_ERROR_RETRY_QUEUED",
+                                  f"استثناء غير متوقع — إعادة تلقائية للعملية {tx_id}")
         return result
 
     # ── found=false (HTTP 200 — تأكيد حي)
     if tx is None:
         if result.attempt >= TSA_NOT_FOUND_TRIES:
-            result.outcome = OUTCOME_NOT_FOUND_FINAL  # F-2: يدوي نهائي
-            await queue_manual_fallback(deposit, bot)
+            # F-2 [V14-UNMIX]: الثالثة → **إغلاق الرحلة نظامياً** (رفض الصف
+            # + إشعار قناة معلوماتي بلا أزرار + توثيق) — كان التحول
+            # صامتاً لمسار الصورة اليدوية فيعتمد الأدمن إيداعاً لم يتحقق.
+            result.outcome = OUTCOME_NOT_FOUND_FINAL
+            result.tx_id = tx_id
+            await db_manager.reject_deposit_system(
+                deposit.id, f"tsa_not_found_final|{tx_id}")
+            await notify_auto_failed(
+                deposit, bot,
+                reason_key="tsaadm_auto_failed_notice",
+                reason_fmt={"reason": get_text("tsa_auto_fail_not_found",
+                                                "ar", tries=TSA_NOT_FOUND_TRIES)},
+                tx_id=tx_id)
         else:
             result.outcome = OUTCOME_NOT_FOUND       # F-1: (محاولة {n} من 3)
-        result.tx_id = tx_id
+            result.tx_id = tx_id
         return result
 
     # ── ✅ متحقق (شرط D12) — قرارات D13/D14
@@ -335,18 +332,25 @@ async def verify_and_credit(
     result.raw_amount_text = str(tx.amount)
     currency = (tx.currency or "").strip().upper()
     now = datetime.now(timezone.utc)
-    recency_hours = await settings_service.get_tsa_tx_recency_hours()
+    recency_hours = await settings_service.get_tsa_tx_recency_hours()  # [V18] محايد بسقوط توافقي
     if tx.dt is not None and (now - tx.dt) > timedelta(hours=recency_hours):
-        # F-7: قديم → طابور أدمن «مُتحقَّق قديم» (يدوي)
-        await _queue_verified_row(deposit, tx, None, "recency", recency_hours)
+        # F-7: قديم → طابور أدمن «مُتحقَّق قديم» (المال متحقق — قرار الأدمن)
+        await _queue_verified_row(deposit, tx, None, "recency",
+                                    recency_hours, tx_id=tx_id)
         result.outcome = OUTCOME_OLD_TX
-        await _send_channel_verified_line(deposit, tx, int(deposit.amount_cents), currency, tx_id, bot)
+        await _send_channel_verified_line(
+            deposit, tx, int(deposit.amount_cents), currency, tx_id, bot,
+            claimed_cents=int(deposit.amount_cents or 0),
+            reason=get_text("tsaadm_reason_old_tx", "ar"))
         return result
     if currency == "EUR":
-        # F-8/D13: EUR بلا سعر موثق → توجيه يدوي
-        await _queue_verified_row(deposit, tx, None, "eur", None)
+        # F-8/D13: EUR بلا سعر موثق → طابور أدمن (المال متحقق)
+        await _queue_verified_row(deposit, tx, None, "eur", None, tx_id=tx_id)
         result.outcome = OUTCOME_EUR_MANUAL
-        await _send_channel_verified_line(deposit, tx, int(deposit.amount_cents), currency, tx_id, bot)
+        await _send_channel_verified_line(
+            deposit, tx, int(deposit.amount_cents), currency, tx_id, bot,
+            claimed_cents=int(deposit.amount_cents or 0),
+            reason=get_text("tsaadm_reason_eur", "ar"))
         return result
 
     # D13: تحويل العملة بالصيغة المصححة C-3
@@ -355,34 +359,107 @@ async def verify_and_credit(
             Decimal("1"), rounding=ROUND_HALF_UP))
         fx_used = None
     elif currency == "SYP":
-        final_cents, fx_used = await _compute_syp_usd_cents(tx.amount)
-        if final_cents is None:  # سعر غير صالح → يدوي fail-closed
-            await _queue_verified_row(deposit, tx, None, "fx_invalid", None)
+        # [V19/PHASE_2/D-4] السعر المثبّت للرحلة داخل نافذة ساعتين —
+        # خارجه يسقط للسعر الحالي مع وسم audit (لا تغيير صامت).
+        pinned_raw = str(getattr(deposit, "fx_rate_pinned", None) or "").strip()
+        age_h = _deposit_age_hours(deposit)
+        within_window = (age_h is None) or (age_h <= 2.0)
+        use_pinned = bool(pinned_raw) and within_window
+        if pinned_raw and not within_window:
+            result.fx_pinned_fell_back = True
+            await _audit_verify_event(
+                deposit, "TSA_FX_PINNED_EXPIRED",
+                f"السعر المثبّت ({pinned_raw}) تجاوز نافذة ساعتين "
+                f"(عمر {age_h:.1f}س) — سقوط للسعر الحالي")
+        final_cents, fx_used = await _compute_syp_usd_cents(
+            tx.amount, pinned=(pinned_raw if use_pinned else None))
+        if final_cents is None:
+            # سعر غير صالح — [V14-UNMIX]: المال **متُحقَّق** فعلاً → طابور
+            # «مُتحقَّق مسبقاً» بقرار أدمن (مثل EUR) — لا رسالة مبهمة بأزرار
+            await _queue_verified_row(deposit, tx, None, "fx_invalid", None,
+                                      tx_id=tx_id)
             result.outcome = OUTCOME_ERROR
-            await queue_manual_fallback(deposit, bot)
+            await _send_channel_verified_line(
+                deposit, tx, int(deposit.amount_cents), currency, tx_id, bot,
+                claimed_cents=int(deposit.amount_cents or 0),
+                reason=get_text("tsaadm_reason_fx_invalid", "ar"))
             return result
     else:
-        # عملة غير معروفة → يدوي (المال لا يُخمَّن — عقد الختام 4)
-        await _queue_verified_row(deposit, tx, None, "unknown_currency", None)
+        # عملة غير معروفة — المال متحقق: طابور قرار أدمن (لا يُخمَّن — عقد 4)
+        await _queue_verified_row(deposit, tx, None, "unknown_currency", None,
+                                  tx_id=tx_id)
         result.outcome = OUTCOME_ERROR
-        await queue_manual_fallback(deposit, bot)
+        await _send_channel_verified_line(
+            deposit, tx, int(deposit.amount_cents), currency, tx_id, bot,
+            claimed_cents=int(deposit.amount_cents or 0),
+            reason=get_text("tsaadm_reason_unknown_currency", "ar"))
         return result
     result.final_cents = final_cents
     result.fx_rate_used = fx_used
 
+    # ── [V19/PHASE_2/D-5] مقارنة الادعاء بفضاء العملة المُرسلة +
+    # سياسة الناقص/الزائد الصريحة (تسامح ±0.5% يقتل إشعار mismatch الكاذب)
+    claim_cur = str(getattr(deposit, "currency", None) or "").strip().upper()
+    claim_raw = str(getattr(deposit, "raw_amount_text", None) or "").strip()
+    if claim_cur == "SYP" and currency == "SYP" and claim_raw:
+        try:
+            claimed_space = Decimal(claim_raw)
+        except Exception:
+            claimed_space = Decimal("0")
+        status, diff = _amount_status_vs_claim(claimed_space, tx.amount)
+        result.claimed_display = f"{claim_raw} ل.س"
+        diff_space = "SYP"
+    else:
+        status, diff = _amount_status_vs_claim(
+            Decimal(int(deposit.amount_cents or 0)), Decimal(final_cents))
+        result.claimed_display = (
+            f"{claim_raw} {claim_cur}" if claim_raw
+            else f"{(int(deposit.amount_cents or 0) / 100):.2f}$")
+        diff_space = "USD"
+    result.amount_status = status
+    result.mismatch = status != "clean"
+    if diff and diff > 0:
+        result.amount_diff = _fmt_amount_diff(diff, diff_space)
+
+    # ── [V19/PHASE_2/D-5] تحت الحد الأدنى التلقائي → طابور قرار أدمن
+    # بعلامة UNDERPAID|min_auto (لا ائتمان أعمى تحت الحد) — العلامة تحمل
+    # رقم العملية في موضع رابع (parts[3]) فيبصره extract_tx_from_marker
+    # عند حسم الأدمن (يغلق ثقب B-2 في مساره الأخير المتبقي).
+    min_auto_cents = await settings_service.get_tsa_min_auto_cents()
+    if final_cents < int(min_auto_cents):
+        await _queue_underpaid_min_row(
+            deposit, tx, final_cents, tx_id,
+            claimed_cents=int(deposit.amount_cents or 0))
+        result.outcome = OUTCOME_UNDERPAID_MIN
+        await _send_channel_verified_line(
+            deposit, tx, final_cents, currency, tx_id, bot,
+            claimed_cents=int(deposit.amount_cents or 0),
+            reason=get_text("tsaadm_reason_underpaid_min", "ar",
+                            amount=f"{final_cents / 100:.2f}",
+                            min=f"{int(min_auto_cents) / 100:.2f}"))
+        return result
+
     max_cents = await settings_service.get_tsa_max_auto_cents()
     if final_cents > max_cents:
         # F-9: فوق سقف الفوري → طابور «مُتحقَّق مسبقاً» بزر اعتماد واحد
-        await _queue_verified_row(deposit, tx, final_cents, "over_cap", final_cents)
+        await _queue_verified_row(deposit, tx, final_cents, "over_cap",
+                                    final_cents, tx_id=tx_id)
         result.outcome = OUTCOME_OVER_CAP
-        await _send_channel_verified_line(deposit, tx, final_cents, currency, tx_id, bot)
+        await _send_channel_verified_line(
+            deposit, tx, final_cents, currency, tx_id, bot,
+            claimed_cents=int(deposit.amount_cents or 0),
+            reason=get_text("tsaadm_reason_over_cap", "ar"))
         return result
 
     # ── D9: وضع الظل — تحقق بلا قيد (الاعتماد النهائي بيد الأدمن)
     if await settings_service.is_tsa_shadow_mode():
-        await _queue_verified_row(deposit, tx, final_cents, "shadow", None)
+        await _queue_verified_row(deposit, tx, final_cents, "shadow", None,
+                                    tx_id=tx_id)
         result.outcome = OUTCOME_SHADOW
-        await _send_channel_verified_line(deposit, tx, final_cents, currency, tx_id, bot, shadow=True)
+        await _send_channel_verified_line(
+            deposit, tx, final_cents, currency, tx_id, bot, shadow=True,
+            claimed_cents=int(deposit.amount_cents or 0),
+            reason=get_text("tsaadm_reason_shadow", "ar"))
         return result
 
     # ── القيد الذري D7 (ترتيب المسار القائم حرفياً — C-2)
@@ -395,99 +472,25 @@ async def verify_and_credit(
         result.outcome = OUTCOME_DUP
         return result
     result.outcome = OUTCOME_COMPLETED
-    result.mismatch = int(deposit.amount_cents or 0) != final_cents  # F-10
+    # [V19/PHASE_2] mismatch محسوبة أعلاه بفضاء الادعاء + التسامح (F-10
+    # القديم كان يقارن سنتات بالسعر اللحظي → إشعار كاذب عند انزياح السعر)
     # بعد الـ commit حصراً (ج-7): عمولة الإحالة idempotent بـ deposit_id
     await _after_commit(deposit, tx_id, result, bot)
     return result
 
 
-async def _after_commit(deposit, tx_id: str, result: AutoVerifyResult, bot) -> None:
-    """[ج-7] بعد commit الناجح حصراً: إشعار تغير الرصيد + سطر LOG_CHANNEL
-    (tsaadm_channel_verified_line) + عمولة الإحالة (نفس نداء المسار اليدوي —
-    idempotent بـ deposit_id). إشعار نجاح المستخدم التفصيلي (tsa_dep_success
-    مع الفرق mismatch) مسؤولية المعالج (deposit_auto.py)."""
-    if bot is None:
-        return
-    from services.notification_service import notification_service
-    try:
-        await _send_channel_verified_line_only(deposit, result, tx_id, bot)
-    except Exception as exc:
-        logger.warning("TSA: فشل سطر القناة بعد الائتمان (fail-open): %s", exc)
-    try:
-        await notification_service.notify_balance_change(
-            bot, deposit.user_id, result.final_cents,
-            reason=get_text("wallet_deposit_reason", "ar", deposit_id=deposit.id),
-            user_lang="ar")
-    except Exception as exc:
-        logger.warning("TSA: فشل إشعار تغير الرصيد (fail-open): %s", exc)
-    try:
-        from services.referral_service import referral_service
-        await referral_service.distribute_commission_on_deposit(
-            user_id=deposit.user_id, deposit_id=deposit.id,
-            amount_cents=result.final_cents, bot=bot)
-    except Exception as exc:
-        logger.warning("TSA: تخطيت عمولة الإحالة بعد الائتمان التلقائي: %s", exc)
+# [V18 / PHASE_4] الكريبتو أعيد بناؤه بنموذج TXID (D-7) في
+# services/deposit_crypto_service.py — لا re-export للويبهوك المحذوف.
 
 
-async def _send_channel_verified_line_only(deposit, result: AutoVerifyResult,
-                                           tx_id: str, bot) -> None:
-    """سطر ملخص LOG_CHANNEL بعد القيد الآلي الناجح (D20 — رسالة نصية)."""
-    from config.settings import LOG_CHANNEL_ID
-    if not LOG_CHANNEL_ID:
-        return
-    from database.manager import db_manager
-    text = get_text(
-        "tsaadm_channel_verified_line", "ar",
-        amount=f"{(result.final_cents or 0) / 100:.2f}",
-        currency=result.currency or "", tx_id=esc(str(tx_id)[:64]), datetime="")
-    admin_msg = await bot.send_message(LOG_CHANNEL_ID, text, parse_mode="HTML")
-    await db_manager.update_pending_deposit_admin_msg(deposit.id, admin_msg.message_id)
-
-
-async def _queue_verified_row(deposit, tx, actual_cents: Optional[int],
-                              reason: str, detail: Any) -> None:
-    """[F-7/F-8/F-9/F-11] وسم صف PENDING بعلامة طابور القرار + تعيين المبلغ
-    الفعلي (اعتماد الضغطة الواحدة القائم يقيّد الفعلي — شفاف للأدمن)."""
-    from database.manager import db_manager
-    try:
-        marker = f"TSAV|{reason}|{detail if detail is not None else ''}"
-        if reason == "recency":
-            marker = f"TSAV|recency|{detail}"
-        await db_manager.mark_deposit_queue_reason(deposit.id, marker)
-        if actual_cents is not None:
-            await db_manager.set_deposit_amount_cents(deposit.id, actual_cents)
-    except Exception as exc:
-        logger.error("TSA: فشل وسم صف طابور القرار #%s: %s", deposit.id, exc)
-
-
-async def _send_channel_reject_reason(deposit, tx_id: str, reason: str, bot) -> None:
-    """[D12/OD-4] رسالة قناة بالسبب الدقيق للرفض (صادر/حالة غير مكتملة) —
-    تسريع قرار الأدمن اليدوي. رسالة نصية بأزرار الحسم القائمة (D20)."""
-    if bot is None:
-        return
-    from config.settings import LOG_CHANNEL_ID
-    if not LOG_CHANNEL_ID:
-        return
-    try:
-        from utils.keyboards import get_deposit_verification_keyboard
-        key = ("tsaadm_verify_rej_outgoing"
-               if reason == "outgoing" else "tsaadm_verify_rej_status")
-        text = (get_text("tsaadm_channel_fallback", "ar", reason=reason)
-                + "\n\n" + get_text(key, "ar"))
-        admin_msg = await bot.send_message(
-            LOG_CHANNEL_ID, text,
-            reply_markup=get_deposit_verification_keyboard(
-                deposit.id, int(deposit.amount_cents or 0), "ar"),
-            parse_mode="HTML")
-        from database.manager import db_manager
-        await db_manager.update_pending_deposit_admin_msg(
-            deposit.id, admin_msg.message_id)
-    except Exception as exc:
-        logger.error("TSA: فشل إرسال سبب الرفض للقناة: %s", exc)
-
-# ── [PHASE_16 / 16-5] الكريبتو — خريطة §5-ج ───────────────────────────────
-# فُصل إلى services/deposit_crypto_service.py (حد الـ500 سطر) — إعادة التصدير
-# تحفظ العقد المثبت §11 (deposit_auto_service.apply_crypto_webhook حرفياً):
-from services.deposit_crypto_service import (  # noqa: F401,E402
-    apply_crypto_webhook,
+# ── [V19/PHASE_2] سياسة المبالغ النقية فُصلت إلى deposit_amount_policy.py
+# (حد الـ500 — عرف V15-SPLIT) وتُعاد هنا كـ Facade (ADR-0003 — كل مستورد
+# قائم/اختبار يبقى يعمل بلا تعديل).
+from services.deposit_amount_policy import (  # noqa: E402,F401
+    _AMOUNT_TOLERANCE,
+    _compute_syp_usd_cents,
+    _amount_status_vs_claim,
+    _deposit_age_hours,
+    _fmt_amount_diff,
+    _queue_underpaid_min_row,
 )

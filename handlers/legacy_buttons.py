@@ -69,6 +69,9 @@ def _resolve_service_name(callback_data: str) -> str:
     lowered = (callback_data or "").lower()
     if "proxy" in lowered:
         return "البروكسي"
+    # [V18 / PHASE_1] كولباكات السحب المتقاعدة (wd:/wdadm:)
+    if lowered.startswith("wd:") or lowered.startswith("wdadm:"):
+        return "السحب"
     return "هذه"
 
 
@@ -99,6 +102,10 @@ LEGACY_CALLBACK_PATTERNS = (
     | F.data.startswith("proxy_pg:")
     # Proxy admin buttons (AdminMenuCallback with action="proxy_admin_*")
     | F.data.startswith("admin_menu:proxy_admin_")
+    # [V18 / PHASE_9 / R-3] صيد كولباكات السحب المتقاعدة (wd:/wdadm:) الذي
+    # سُجِّل في PHASE_1 أُزيل هنا كما تنص الخطة — مضى وقت كافٍ على التقاعد،
+    # والضغطات المتبقية يلتقطها حرس الكولباكات اليتيمة (fallback_buttons)
+    # برسالة انتهاء الصلاحية — لا دوران لا نهائياً ولا انفلات.
 )
 
 # [NAV-CAT v3.0 / المرحلة 6 — 6.3] جرد البادئات المتقاعدة في المراحل 0→5:

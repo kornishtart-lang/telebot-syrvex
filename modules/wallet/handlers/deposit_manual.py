@@ -215,7 +215,9 @@ async def deposit_step4(message: Message, state: FSMContext, user, bot: Bot):
             admin_lang = await settings_service.get_bot_admin_language()
             admin_msg = await bot.send_photo(
                 LOG_CHANNEL_ID, photo_id, caption=caption,
-                reply_markup=get_deposit_verification_keyboard(deposit.id, amount_cents, admin_lang),
+                reply_markup=get_deposit_verification_keyboard(
+                    deposit.id, amount_cents, admin_lang,
+                    provider=str(getattr(deposit, "provider", "") or "")),
                 parse_mode="HTML"
             )
             await wallet_service.update_deposit_admin_msg(deposit.id, admin_msg.message_id)

@@ -490,11 +490,17 @@ class AdminMiddleware(BaseMiddleware):
         # العامة للمستخدمين — مسجلة هنا وفي PREFIX_PERMISSION_MAP معاً كعرف
         # RBAC-SYNC-FIX (الملكية/الحالة تُفحص داخل المعالجات):
         # tsa_net: اختيار شبكة الكريبتو · depcry: إلغاء/إعادة الكريبتو ·
-        # whis: معاملاتي (فحص الملكية داخل المعالج) · wd: رحلة السحب
-        # (الحارس الفعلي payout_enabled داخل المعالج — OD-2) + الكولباكان
-        # النصيان داخل FSM المستخدم: tsa_fallback_photo (F-4) وrech_go (18-ط).
-        "tsa_net:", "depcry:", "whis:", "wd:",
+        # whis: معاملاتي (فحص الملكية داخل المعالج). [V18/PHASE_1] بادئة
+        # wd: رُفعت من هنا (السحب متقاعد) — وصيدها المؤقت في legacy_buttons
+        # أُزيل بدوره في PHASE_9 (R-3: يسقطها حرس الكولباكات اليتيمة) +
+        # الكولباكان النصيان داخل FSM المستخدم: tsa_fallback_photo (F-4)
+        # وrech_go (18-ط).
+        "tsa_net:", "depcry:", "whis:",
         "tsa_fallback_photo", "rech_go",
+        # [V18/PHASE_4] رحلة USDT-TXID الجديدة (نسخ العنوان/إعادة الإدخال)
+        "txidcopy:", "txidret",
+        # [V18/PHASE_6] رحلة فئات الشحن (اختيار الفئة)
+        "rechcat:",
         # [V13-CURRENCY-NATIVE] زرّا اختيار عملة شام كاش (ل.س/$) — داخل
         # FSM المستخدم نفسه (الحارس الحقيقي: سياق tsa_sham داخل المعالج)
         # — مسجلة هنا وفي PREFIX_PERMISSION_MAP معاً كعرف RBAC-SYNC-FIX.

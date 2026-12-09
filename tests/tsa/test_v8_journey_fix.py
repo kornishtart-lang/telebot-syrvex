@@ -52,6 +52,10 @@ class FakeMsg:
     def __init__(self, text=None):
         self.text = text
         self.answer = AsyncMock()
+        # [V19/PHASE_5/D-8] بطاقة الرحلة تصل message.bot — الرسالة الحقيقية
+        # (aiogram.Message) تحمله دائماً؛ None هنا = مسار البطاقة البديلة
+        # (answer) الذي تختبره هذه العدة.
+        self.bot = None
 
 
 class FakeState:
@@ -254,14 +258,41 @@ async def test_v8_10_deposit_step2_manual_notice_for_unready_coded(monkeypatch):
 
 
 async def test_v8_11_deposit_step1_shows_legend(monkeypatch):
-    """قائمة الطرق تحمل دليل شارة ⚡ (يفك اختلاط التلقائي/اليدوي)."""
+    """قائمة الطرق تحمل دليل شارة ⚡ (يفك اختلاط التلقائي/اليدوي).
+
+    [V19/PHASE_4/D-7 — تحديث التوقع بإسناد O-7/O-8، لا تمرير فشل]:
+    الشارة انتقلت من نهاية اسم الطريقة إلى ترويسة المجموعة.
+
+    [V20-P1/O-4/D-4 — تحديث التوقع بإسناد المالك O-4 (العناوين نصية)،
+    لا تمرير فشل]: الترويستان صارتا **نصاً في رسالة الشاشة** (بلاغ
+    الميدان C1: زر ترويسة كامل العرض يبدو زر طريقة قابلاً للنقر بلا فعل)
+    والشارة ⚡ عادت على **زر الطريقة التلقائية الجاهزة حقيقةً** فقط
+    (بلاغ C2: الاسم الخام بلا شارة كان يقول «يدوي» لطريقة فورية) والدليل
+    المُعرض يطابق الشكل النهائي حرفياً («الأزرار بشارة ⚡ = …»)."""
     from modules.wallet.handlers import wallet as wallet_mod
     monkeypatch.setattr(wallet_mod.payment_service, "get_all_payment_methods",
                         staticmethod(_fake_methods))
+    # الجاهزية الحقيقية: نفس مقياس deposit_step2 (لا وعد كاذب)
+    from services import deposit_auto_service
+    async def _ready(provider):
+        return provider == "tsa_syriatel"
+    monkeypatch.setattr(deposit_auto_service, "is_auto_journey_ready", _ready)
     cb = FakeCb("wallet:deposit")
     await wallet_mod.deposit_step1(cb, FakeState(), make_customer())
     text = cb.message.edit_text.await_args.args[0]
-    assert "⚡" in text and "اعتماد يدوي" in text
+    # الترويستان نصيان في الرسالة (مجموعة ⚡ أولاً ثم اليدوية)
+    assert "⚡" in text and "اعتماد الإدارة" in text
+    assert "دفع فوري تلقائي" in text and "دفع يدوي" in text
+    # الدليل يطابق الشكل النهائي (الشارة على الزر — O-4)
+    assert "الأزرار بشارة" in text
+    # الأزرار: صفر أزرار ترويسة noop + الشارة على زر الجاهز حقيقةً فقط
+    kb = cb.message.edit_text.await_args.kwargs["reply_markup"]
+    texts = [b.text for row in kb.inline_keyboard for b in row]
+    cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert "dep_method_group_none" not in cbs          # لا زر ترويسة (C1)
+    assert "سيريتيل كاش ⚡" in texts                   # الجاهز بشارته (O-4)
+    assert "حوالة يدوية" in texts and "حوالية" not in "".join(texts)
+    assert not any(t == "⚡ دفع فوري تلقائي" for t in texts)  # لا ترويسة زراً
 
 
 class _M:
@@ -356,7 +387,7 @@ async def test_v8_14_engine_passes_rotation_gsm_to_client(monkeypatch):
 
 async def test_v8_15_admin_setup_code_flow(monkeypatch):
     """بعد الرقم يُطلب الكود: خطأ يُرفض بلا حفظ؛ الصحيح يُحفظ في KV."""
-    from modules.admin.handlers import admin_tsa_setup as setup
+    from modules.admin.handlers import admin_pay_setup as setup
     values = {"tsa_syriatel_gsm": "0992601782"}
     await set_kv(monkeypatch, values)
 
@@ -376,7 +407,7 @@ async def test_v8_15_admin_setup_code_flow(monkeypatch):
 
 async def test_v8_16_admin_skip_code_keeps_current(monkeypatch):
     """زر «⏭ تخطي» يحافظ على الكود الحالي ويعيد شاشة المزوّد."""
-    from modules.admin.handlers import admin_tsa_setup as setup
+    from modules.admin.handlers import admin_pay_setup as setup
     from utils.callback_factories import TsaAdminCallback
     values = {"tsa_syriatel_gsm": "0992601782",
               "tsa_syriatel_cash_code": "OLDCODE1"}
@@ -392,7 +423,7 @@ async def test_v8_16_admin_skip_code_keeps_current(monkeypatch):
 
 async def test_v8_17_admin_provider_screen_code_and_accounts(monkeypatch):
     """شاشة مزوّد سيريتيل: سطر الكود + عدد الحسابات + زر 🗂 إدارة الحسابات."""
-    from modules.admin.handlers import admin_tsa_setup as setup
+    from modules.admin.handlers import admin_pay_setup as setup
     from utils.callback_factories import TsaAdminCallback
     await set_kv(monkeypatch, {
         "tsa_syriatel_gsm": "0992601782",
@@ -413,7 +444,7 @@ async def test_v8_17_admin_provider_screen_code_and_accounts(monkeypatch):
 
 async def test_v8_18_admin_accounts_add_and_delete(monkeypatch):
     """إضافة حساب (رقم→كود) ثم حذفه — القائمة JSON في KV تتحدث سليمة."""
-    from modules.admin.handlers import admin_tsa_accounts as setup
+    from modules.admin.handlers import admin_pay_accounts as setup
     from utils.callback_factories import TsaAdminCallback
     values = {"tsa_syriatel_gsm": "0992601782",
               "tsa_syriatel_cash_code": "00293687"}
@@ -445,7 +476,7 @@ async def test_v8_18_admin_accounts_add_and_delete(monkeypatch):
 
 async def test_v8_19_admin_accounts_bad_gsm_rejected(monkeypatch):
     """رقم غير سوري (لا يبدأ بـ09) يُرفض وتبقى الخطوة قائمة لإعادة المحاولة."""
-    from modules.admin.handlers import admin_tsa_accounts as setup
+    from modules.admin.handlers import admin_pay_accounts as setup
     await set_kv(monkeypatch, {})
     st = FakeState(st=setup.TsaSetupState.waiting_acc_gsm)
     bad = FakeMsg("0123456789")

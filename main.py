@@ -309,6 +309,12 @@ async def main():
     dp.message.middleware(_shared_admin_action_mw)
     dp.callback_query.middleware(_shared_admin_action_mw)
 
+    # [V19/PHASE_1/D-3·D-12 — O-5] debounce مالي إداري (3ث لكل أدمن×كولباك)
+    # قبل راوترات الاعتماد — الضغطة الثانية toast «⏳ جارٍ التنفيذ…» بلا
+    # تنفيذ مزدوج (المطالبة الذرية TH-1 تبقى خط الدفاع الحقيقي دائماً).
+    from middlewares.throttle_financial import ThrottleFinancialMiddleware
+    dp.callback_query.middleware(ThrottleFinancialMiddleware())
+
     # تسجيل الراوترات
     dp.include_router(language.router)
     dp.include_router(navigation.router)
@@ -317,6 +323,13 @@ async def main():
     dp.include_router(cart.router)
     dp.include_router(products.router)
     dp.include_router(wallet.router)
+
+    # [V19/PHASE_4/D-7 — O-7] راوترا الطرق المنفصلان (يدوي/تلقائي)
+    # مسارات adm_paym/ap_* تُلتقط هنا (كان غير مسجلَين = أزرار شاشة
+    # الاختيار ميتة تسقط في fallback). توصيلهما داخل handlers/payments.py
+    # (نمط payments_code القائم) — لا تسجيل مباشر هنا أبداً: الراوتر معلّق
+    # على payments.router عند الاستيراد، وإدراجه هنا مرة ثانية يرفع
+    # «RuntimeError: Router is already attached» ويُسقط الإقلاع كله.
 
     # راوترات لوحة الأدمن
     dp.include_router(admin_panel_module.router)
@@ -359,14 +372,17 @@ async def main():
     # لوحة «💳 الدفع التلقائي» + طوابيرها + طابور السحب. الصلاحيات عبر
     # PREFIX_PERMISSION_MAP (tsaadm:/wdadm: → manage_store) والأفعال
     # الحساسة تعاد فحصها داخل المعالجات (نمط FINAL-FIX MOD-005).
-    from modules.admin.handlers import admin_tsa as admin_tsa_module  # PLAN_TSA / 15-د-7
-    from modules.admin.handlers import admin_tsa_queues as admin_tsa_queues_module  # PLAN_TSA / 15-د
-    from modules.admin.handlers import admin_tsa_setup as admin_tsa_setup_module  # V7-PANEL-DRIVEN
-    from modules.admin.handlers import admin_withdraw as admin_withdraw_module  # PLAN_TSA / 18-ي
-    dp.include_router(admin_tsa_module.router)  # 💳 الدفع التلقائي (TSA)
-    dp.include_router(admin_tsa_queues_module.router)  # طوابير اللوحة
-    dp.include_router(admin_tsa_setup_module.router)  # الصف الرئيسي + شاشات الضبط
-    dp.include_router(admin_withdraw_module.router)  # 💱 طابور السحب
+    from modules.admin.handlers import admin_pay as admin_pay_module  # PLAN_TSA / 15-د-7
+    from modules.admin.handlers import admin_pay_queues as admin_pay_queues_module  # PLAN_TSA / 15-د
+    from modules.admin.handlers import admin_pay_setup as admin_pay_setup_module  # V7-PANEL-DRIVEN
+    dp.include_router(admin_pay_module.router)  # 💳 الدفع التلقائي (TSA)
+    dp.include_router(admin_pay_queues_module.router)  # طوابير اللوحة (+ tabs)
+    dp.include_router(admin_pay_setup_module.router)  # الصف الرئيسي + شاشات الضبط
+    # [V19/PHASE_6/D-6·D-11] الطابور المبوّب (قرارك/تحقق/جارية/الكل) ببطاقات
+    # موحدة — راوتره admin_pay_queue_tabs يُوصَّل داخل admin_pay_queues.py
+    # (عرف V10-SPLIT، نفس نمط admin_pay_balances). لا تسجيل مباشر هنا: الراوتر
+    # معلّق على admin_pay_queues.router عند الاستيراد، وإدراجه هنا مرة ثانية
+    # يرفع «RuntimeError: Router is already attached» ويُسقط الإقلاع كله.
 
     # Legacy buttons router — registered LAST.
     # Any callback_query that references retired services (and is not

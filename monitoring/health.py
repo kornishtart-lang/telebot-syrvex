@@ -603,25 +603,10 @@ async def start_health_server(host: str = "127.0.0.1", port: int = 8080) -> None
                 "ALU_WEBHOOK_URL) — الإطلاق poller-only (المراقب الدوري كل "
                 "60 ث هو ضمانة الحسم)")
 
-        # [PLAN_TSA v2.0 / PHASE_16 — 16-2] مسار webhook الكريبتو (TSA
-        # white-label): تسجيل شرطي fail-closed (D11) — env TSA_CRYPTO_ENABLED
-        # **و** KV tsa_crypto_enabled **و** مفتاح merchant موجود، وإلا يبقى
-        # المسار غير مسجل ويرد aiohttp ‏404 (التراجع الكامل §15).
-        try:
-            from monitoring.tsa_webhook import (
-                handle_tsa_crypto_webhook,
-                is_tsa_crypto_webhook_enabled,
-            )
-            if await is_tsa_crypto_webhook_enabled():
-                app.router.add_post(
-                    "/webhook/tsa-crypto", handle_tsa_crypto_webhook)
-                logger.info(
-                    "✅ [PHASE_16] TSA crypto webhook active: "
-                    "POST /webhook/tsa-crypto (HMAC-SHA512 على الجسم الخام)")
-        except Exception as exc:
-            logger.warning(
-                "[PHASE_16] تعذّر تسجيل مسار webhook الكريبتو (%s) — "
-                "الكريبتو معطَّل (fail-closed)", exc)
+        # [V18 / PHASE_4 / D-7] مسار الويبهوك الكريبتوي حُذف نهائياً مع
+        # بوابة white-label — الكريبتو في V18 سحبُ TXID عبر find_usdt_tx
+        # (لا push) · ⚠️ مسار /webhook/{provider_id} العام (aluu —
+        # PHASE_9/MP4 أعلاه) **لم يُمس إطلاقاً** ويبقى يعمل.
 
         runner = web.AppRunner(app)
         await runner.setup()

@@ -12,7 +12,7 @@
 القائم كما هو **حرفياً** (بلا كود = يدوي — R13).
 
 **التوصيل:** راوترات المسارات الجديدة تُضمَّن هنا بالترتيب: deposit_auto →
-deposit_crypto → wallet_history → withdraw_user → deposit_manual →
+deposit_crypto → wallet_history → deposit_manual →
 wallet_admin_deps. معالج مبلغ المسار التلقائي يطلق ``SkipHandler`` للمسار
 اليدوي المشترك (نفس حالة waiting_for_amount).
 """
@@ -27,6 +27,7 @@ from html import escape
 from utils.translations import get_text
 from utils.keyboards import (
     get_wallet_keyboard, get_deposit_methods_keyboard,
+    deposit_methods_screen_text,
 )
 from services.user_service import user_service  # noqa: F401 (Facade)
 from services.wallet_service import wallet_service  # noqa: F401 (Facade)
@@ -45,13 +46,11 @@ from utils.callback_factories import WalletCallback, DepositMethodCallback, Depo
 from modules.wallet.handlers.states import (  # noqa: F401
     AdminDepositApprovalState,
     DepositState,
-    WithdrawState,
 )
 from modules.wallet.handlers import deposit_manual as _deposit_manual  # noqa: F401
 from modules.wallet.handlers import deposit_auto as _deposit_auto
 from modules.wallet.handlers import deposit_crypto as _deposit_crypto
 from modules.wallet.handlers import wallet_history as _wallet_history
-from modules.wallet.handlers import withdraw_user as _withdraw_user
 from modules.wallet.handlers import wallet_admin_deps as _wallet_admin_deps
 
 deposit_step3 = _deposit_manual.deposit_step3  # noqa: F401
@@ -73,12 +72,38 @@ def get_user_language(user: User) -> str:
     return user.language if user and user.language else DEFAULT_LANGUAGE
 
 
+async def _close_stale_auto_journey(state, user) -> None:
+    """[V19/PHASE_3/D-6 — O-6] إغلاق رحلة الإيداع التلقائية المهجورة عند
+    الخروج من مسارها (❌ الإلغاء · /start أو أي أمر أثناء الرحلة · فتح
+    قائمة الطرق من جديد). المستودع نفسه يفلتر: لا يُمسّ صفوف TXTRY
+    (المصالحة مالكة إياه) ولا صفوف القرار TSAV/UNDERPAID/AMBIG."""
+    try:
+        if state is None or user is None:
+            return
+        data = await state.get_data()
+        provider = data.get("tsa_provider")
+        if not provider or data.get("tsa_path") != "auto":
+            return
+        from database.manager import db_manager
+        closed = await db_manager.close_auto_deposit_journey(
+            user.telegram_id, str(provider), "journey_exit")
+        if closed:
+            logger.info(
+                "[V19/D-6] أُغلقت %s رحلة إيداع مهجورة عند الخروج (user=%s)",
+                closed, user.telegram_id)
+    except Exception as exc:
+        logger.warning("[V19/D-6] تعذر إغلاق رحلة مهجورة: %s", exc)
+
+
 @router.message(F.text.in_(["💰 المحفظة", "💰 Wallet", "/wallet"]))
 @router.callback_query(WalletCallback.filter(F.action == "main"))
 async def handle_wallet_main(event: Message | CallbackQuery, user: User, state: FSMContext = None):
     """عرض القائمة الرئيسية للمحفظة"""
     lang = get_user_language(user)
     try:
+        # [V19/PHASE_3/D-6] زر ❌ الإلغاء في رحلة الإيداع = الخروج للمحفظة:
+        # الرحلة التلقائية غير المكتملة تُغلق نظامياً هنا (لا صف وهمي يعيش 48س).
+        await _close_stale_auto_journey(state, user)
         # مسح أي FSM نشط عند العودة للمحفظة (الإلغاء)
         if state:
             await state.clear()
@@ -90,13 +115,7 @@ async def handle_wallet_main(event: Message | CallbackQuery, user: User, state: 
             get_text('wallet_current_balance', lang, balance=balance_str) + "\n\n" +
             get_text('wallet_deposit_prompt', lang)
         )
-        # [PHASE_18] زر السحب شرطي payout_enabled (يُقيَّم هنا async — الكيبورد متزامن)
-        payout_enabled = False
-        try:
-            payout_enabled = await settings_service.is_payout_enabled()
-        except Exception:
-            payout_enabled = False
-        reply_markup = get_wallet_keyboard(lang, user, payout_enabled)
+        reply_markup = get_wallet_keyboard(lang, user)
 
         if isinstance(event, Message):
             await event.answer(text, reply_markup=reply_markup, parse_mode="HTML")
@@ -109,11 +128,23 @@ async def handle_wallet_main(event: Message | CallbackQuery, user: User, state: 
             await event.answer(get_text('err_generic_short', lang))
 
 
+@router.callback_query(F.data == "dep_method_group_none")
+async def deposit_method_group_noop(callback: CallbackQuery):
+    """[V19/PHASE_4/D-7] ترويسات مجموعتي قائمة الطرق (⚡ فوري / 🧾 يدوي)
+    أزرار placeholder غير قابلة للنقر — ضغطة زائدة تُجاب صمتاً بنمط noop
+    القائم (أزرار Inline لا تكون بلا callback_data)."""
+    await callback.answer()
+
+
 @router.callback_query(WalletCallback.filter(F.action == "deposit"))
 async def deposit_step1(callback: CallbackQuery, state: FSMContext, user: User):
     """المرحلة الأولى: عرض طرق الدفع المتاحة"""
     lang = get_user_language(user)
     try:
+        # [V19/PHASE_3/D-6] تغيير الطريقة = إنهاء الرحلة السابقة: فتح قائمة
+        # الطرق من جديد يُغلق رحلة الإيداع التلقائية غير المكتملة نظامياً
+        # (كان الصف يعيش 48س «طلباً وهمياً» — بلاغ الميدان O-6).
+        await _close_stale_auto_journey(state, user)
         if await settings_service.is_emergency_stop():
             return await callback.answer(get_text('wallet_emergency_stop', lang), show_alert=True)
 
@@ -134,11 +165,13 @@ async def deposit_step1(callback: CallbackQuery, state: FSMContext, user: User):
 
         keyboard = get_deposit_methods_keyboard(methods, lang,
                                                 auto_ready_ids=auto_ready_ids)
-        # [V8-JOURNEY-FIX] دليل الشارة تحت القائمة — يفك اختلاط التلقائي/اليدوي
-        # (بلاغ المالك): الزبون يعرف مسبقاً أي رحلة فورية وأيها اعتماد إيصال.
+        # [V20-P1/O-4/D-4] ترويستا المجموعتين نصاً في الرسالة نفسها (لا
+        # أزرار noop كاملة العرض — بلاغ الميدان C1) + الدليل المطابق:
+        # الشارة ⚡ على زر الطريقة الجاهزة حقيقةً لا في الترويسة (C2 —
+        # الدليل القائم كان يصف شارات على مستوى الزر لم تعد موجودة).
+        text = deposit_methods_screen_text(methods, auto_ready_ids, lang)
         await callback.message.edit_text(
-            get_text('wallet_choose_method', lang) + "\n\n" +
-            get_text('wallet_method_legend', lang),
+            text,
             reply_markup=keyboard, parse_mode="HTML")
         await state.set_state(DepositState.waiting_for_method)
         await callback.answer()
@@ -169,6 +202,12 @@ async def deposit_step2(callback: CallbackQuery, callback_data: DepositMethodCal
         await state.update_data(method_id=method_id, method_name=method.name,
                                 tsa_path=None, tsa_provider=None,
                                 tsa_nf_attempt=0, tsa_gsm=None,
+                                # [V20-P2/D-2] رحلة جديدة = اختيار بطاقة جديد:
+                                # الثنائي المخزَّن يُصفَّر هنا حصراً (لا داخل
+                                # الرحلة — بطاقة مثبتة O-3)
+                                tsa_code=None, tsa_cards_note=None,
+                                # [V20-P3/D-1] هوية صف الرحلة تُصفَّر أيضاً
+                                tsa_deposit_id=None,
                                 tsa_currency=None, amount_syp=None)
 
         # ── التوجيه الآلي حسب الكود (15-ج-2 + V7 الموحّد) ──
@@ -185,12 +224,17 @@ async def deposit_step2(callback: CallbackQuery, callback_data: DepositMethodCal
             # يدوي مباشرة (المسار القائم) — V8: مع إشعار صريح
             return await render_manual_journey(
                 callback, state, user, method, notice=True)
-        elif provider == "tsa_crypto":
-            from services import deposit_auto_service as _das
-            if await _das.is_auto_journey_ready("tsa_crypto"):
+        elif code == "usdt":
+            # [V18/PHASE_4/D-10/D-22] رحلة USDT-TXID الجديدة — تقودها
+            # **قدرة المزوّد النشط** حصراً (لا usdt→tsa_crypto ثابتاً بعد
+            # اليوم): TSA قدرة فارغة → يدوي بإشعار (نفس سلوك V16 حين كان
+            # الكريبتو معطلاً) · تفعيل مزوّد يملك الشبكات → الرحلة تعمل
+            # بلا أي سطر كود جديد هنا.
+            from modules.wallet.handlers import deposit_crypto as _dc_mod
+            networks = await _dc_mod._active_networks()
+            if networks:
                 return await _deposit_crypto.show_crypto_networks(
                     method, callback, state, user)
-            # الكريبتو غير مفعّل → يدوي (صورة إيصال) — الميزة fail-closed (D11)
             return await render_manual_journey(
                 callback, state, user, method, notice=True)
 
@@ -257,6 +301,60 @@ async def deposit_back_to_amount(callback: CallbackQuery, state: FSMContext,
         await callback.answer(get_text('err_generic_short', lang))
 
 
+# ── [V15-FSM-ESCAPE — بلاغ المالك 2026-12-06 ×2 بلقطات شاشة] ────────────────
+# /start (وأي أمر) أثناء رحلة محفظة جارية كان يُقرأ **مدخلاً للرحلة**: البوت
+# يرد على /start نفسه بـ«رقم عملية غير صالح» (الصورة المرفقة: 5× /start كلها
+# بنفس رسالة الخطأ) — لأن راوتر المحفظة مسجَّل في main.py **قبل** راوتر
+# /start فمعالجات الحالة تبتلع الأوامر.
+#
+# آلية الإصلاح (وليس SkipHandler بعد المسح): ``raw_state`` يُقرأ مرة واحدة
+# عند بدء معالجة التحديث — مسح الحالة داخل المعالج لا يُحدث قيمة الفلترة
+# للمعالجات اللاحقة في نفس التحديث؛ أي «امسح ثم SkipHandler» يعيد المطابقة
+# لمعالجات الرحلة نفسها (raw_state القديم) فيبتلع الأمر مجدداً. لذلك
+# المعالج الواحد هنا يسمّي الوجهة **بنفسه** بشكل حتمي:
+#   * /start → استدعاء ``cmd_start`` الحقيقي مباشرة (القائمة الرئيسية
+#     بمنطقها الكامل: الترحيب بلغة المستخدم + كيبورد المتجر).
+#   * أي أمر آخر (/cancel · /wallet · …) → إشعار إلغاء + واجهة المحفظة
+#     (نفس وجهة زر ❌ الإلغاء داخل الرحلات).
+from aiogram.filters import StateFilter  # noqa: E402
+
+_WALLET_JOURNEY_STATES = (
+    # DepositState كامل الرحلات (يدوي/تلقائي/كريبتو/العملة/رقم العملية)
+    DepositState.waiting_for_method, DepositState.waiting_for_amount,
+    DepositState.waiting_for_proof, DepositState.waiting_for_tx_id,
+    DepositState.waiting_for_network, DepositState.waiting_for_currency,
+    # مبلغ الاعتماد المخصص للأدمن (مسار المحفظة نفسه)
+    AdminDepositApprovalState.waiting_for_custom_amount,
+)
+
+
+@router.message(F.text.startswith("/"), StateFilter(*_WALLET_JOURNEY_STATES))
+async def wallet_fsm_command_escape(message: Message, state: FSMContext,
+                                    user: User = None):
+    """[V15-FSM-ESCAPE] مخرج طوارئ واحد لكل الأوامر داخل رحلات المحفظة:
+    مسح الرحلة ثم استدعاء الوجهة مباشرة — /start يعطي قائمة البداية
+    الحقيقية (cmd_start)، وغيره يعطي إشعار إلغاء + واجهة المحفظة. لا زبون
+    عالق في رحلة دفع بعد اليوم مهما كتب."""
+    lang = get_user_language(user) if user else "ar"
+    # [V19/PHASE_3/D-6] أمر أثناء الرحلة (منها /start) = مخرج الطوارئ:
+    # الرحلة التلقائية غير المكتملة تُغلق نظامياً قبل المسح — لا صف وهمي.
+    await _close_stale_auto_journey(state, user)
+    await state.clear()
+    raw = (message.text or "").strip()
+    if raw.startswith("/start"):
+        try:
+            from modules.users.handlers.user import cmd_start
+            await cmd_start(message, state, user=user)
+            return
+        except Exception as exc:  # pragma: no cover — fallback آمن للمحفظة
+            logger.error("V15-FSM-ESCAPE: تعذر استدعاء cmd_start: %s", exc)
+    try:
+        await message.answer(get_text("wallet_fsm_cancelled", lang))
+    except Exception:  # pragma: no cover
+        pass
+    await handle_wallet_main(message, user, state)
+
+
 # ── [15-ج-1] توصيل راوترات المسارات: الجديدة قبل اليدوي (SkipHandler) ────────
 # معالج مبلغ المسار التلقائي (deposit_auto) يعترض waiting_for_amount حصراً لما
 # تكون tsa_path="auto" ويطلق SkipHandler بعدها — فالرسائل اليدوية تمر إلى
@@ -264,6 +362,12 @@ async def deposit_back_to_amount(callback: CallbackQuery, state: FSMContext,
 router.include_router(_deposit_auto.router)
 router.include_router(_deposit_crypto.router)
 router.include_router(_wallet_history.router)
-router.include_router(_withdraw_user.router)
 router.include_router(_deposit_manual.router)
 router.include_router(_wallet_admin_deps.router)
+
+
+@router.callback_query(F.data == "dep_method_group_none")
+async def _dep_method_group_header_tombstone(callback: CallbackQuery):
+    """[V19/PHASE_4/D-7] ترويسة مجموعة في قائمة طرق الدفع — زر عرض فقط
+    (بلا فعل): يُجاب بلطف لا بتنبيه انتهاء صلاحية مضلل."""
+    await callback.answer()

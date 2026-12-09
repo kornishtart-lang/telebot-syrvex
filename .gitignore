@@ -4,7 +4,6 @@
 # أسرار وبيئة
 .env
 .env.*
-!.env.example
 ops.env
 env.customer
 *.gpg

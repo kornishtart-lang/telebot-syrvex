@@ -429,4 +429,10 @@ class TestMigration0007Registered:
             "0013_category_icon",  # [NAV-CAT v3.0 / المرحلة 5 — 5.3/P-25]
             "0014_tsa_auto_deposits",  # [PLAN_TSA v2.0 / PHASE_15 — 15-أ-3 (G-19)]
             "0015_withdrawals",  # [PLAN_TSA v2.0 / PHASE_18 — 18-ج (G-19)]
+            "0016_pending_deposit_gsm",  # [TH-4-FIX / V16 — حساب التناوب على صف الإيداع]
+            "0017_payment_provider_neutral",  # [V18/PHASE_5 — المزوّد المحايد]
+            # [V19/PHASE_2/D-4 — تحديث التوقع بإسناد الخطة: عمود سعر الصرف
+            # المثبّت fx_rate_pinned على pending_deposits (الترحيل 0018 —
+            # إشعار mismatch الكاذب B-3a). ليس تمريراً لفشل.]
+            "0018_fx_rate_pinned",
         ]

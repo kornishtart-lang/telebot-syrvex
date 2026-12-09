@@ -26,7 +26,7 @@
 import contextlib
 import logging
 import os
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 
 from database.models import Base
@@ -327,8 +327,9 @@ class DatabaseManager:
     async def update_pending_deposit_admin_msg(self, deposit_id: int, message_id: int):
         return await self.wallet_repo.update_pending_deposit_admin_msg(deposit_id, message_id)
 
-    async def process_deposit_approval(self, deposit_id: int, final_amount_cents: int, admin_id: int, session=None):
-        return await self.wallet_repo.process_deposit_approval(deposit_id, final_amount_cents, admin_id, session)
+    async def process_deposit_approval(self, deposit_id: int, final_amount_cents: int, admin_id: int, tx_ref: str = "", allow_no_tx: bool = False, session=None):
+        # [V19/PHASE_1/D-1] tx_ref صريح + تخطٍّ موثّق يمرّان كما هما (None القديم = بلا تغيير — R13)
+        return await self.wallet_repo.process_deposit_approval(deposit_id, final_amount_cents, admin_id, tx_ref, allow_no_tx, session)
 
     async def process_deposit_rejection(self, deposit_id: int, admin_id: int, reason: str):
         return await self.wallet_repo.process_deposit_rejection(deposit_id, admin_id, reason)
@@ -363,9 +364,10 @@ class DatabaseManager:
     async def find_completed_deposit_by_tx(self, external_tx_id: str) -> bool:
         return await self.tsa_deposits_repo.find_completed_deposit_by_tx(external_tx_id)
 
-    async def get_or_create_auto_deposit(self, user_id: int, provider: str, amount_cents: int, method_name: str, currency: str, raw_amount_text: str):
+    async def get_or_create_auto_deposit(self, user_id: int, provider: str, amount_cents: int, method_name: str, currency: str, raw_amount_text: str, provider_gsm: Optional[str] = None, fx_rate_pinned: Optional[str] = None):
+        # [V19/PHASE_2/D-4] fx_rate_pinned يُمرَّر كما هو (None = بلا تغيير — R13)
         return await self.tsa_deposits_repo.get_or_create_auto_deposit(
-            user_id, provider, amount_cents, method_name, currency, raw_amount_text)
+            user_id, provider, amount_cents, method_name, currency, raw_amount_text, provider_gsm, fx_rate_pinned)
 
     async def attach_proof_to_deposit(self, deposit_id: int, proof_photo_id: str) -> bool:
         return await self.tsa_deposits_repo.attach_proof_to_deposit(deposit_id, proof_photo_id)
@@ -376,6 +378,13 @@ class DatabaseManager:
     async def mark_deposit_queue_reason(self, deposit_id: int, marker: str) -> None:
         return await self.tsa_deposits_repo.mark_deposit_queue_reason(deposit_id, marker)
 
+    # [V20-P5/D-5] وسم TXTRY مع حفظ عدّاد NF + عدّاد الإخفاقات الموحّد
+    async def mark_deposit_txtry(self, deposit_id: int, tx: str) -> None:
+        return await self.tsa_deposits_repo.mark_deposit_txtry(deposit_id, tx)
+
+    async def bump_txtry_not_found(self, deposit_id: int, tx: str) -> int:
+        return await self.tsa_deposits_repo.bump_txtry_not_found(deposit_id, tx)
+
     async def set_deposit_amount_cents(self, deposit_id: int, amount_cents: int) -> None:
         return await self.tsa_deposits_repo.set_deposit_amount_cents(deposit_id, amount_cents)
 
@@ -385,14 +394,21 @@ class DatabaseManager:
     async def count_pending_auto_deposits(self) -> int:
         return await self.tsa_deposits_repo.count_pending_auto_deposits()
 
-    async def find_deposit_by_track_id(self, track_id: str):
-        return await self.tsa_deposits_repo.find_deposit_by_track_id(track_id)
+    # ── [V19/PHASE_3/D-6] دورة حياة الرحلات المهجورة ──
 
-    async def find_deposit_by_order_id(self, order_id: str):
-        return await self.tsa_deposits_repo.find_deposit_by_order_id(order_id)
+    async def close_auto_deposit_journey(self, user_id: int, provider: Optional[str], reason: str) -> int:
+        """[V19/PHASE_3] إغلاق نظامي لصفوف رحلة بلا علامة — انظر المستودع."""
+        return await self.tsa_deposits_repo.close_auto_deposit_journey(
+            user_id, provider, reason)
 
-    async def mark_crypto_fields(self, deposit_id: int, track_id: str, crypto_address: str, expires_at, pay_amount_text: str) -> bool:
-        return await self.tsa_deposits_repo.mark_crypto_fields(deposit_id, track_id, crypto_address, expires_at, pay_amount_text)
+    async def list_abandoned_journeys(self, older_than_minutes: int = 30) -> list:
+        return await self.tsa_deposits_repo.list_abandoned_journeys(
+            older_than_minutes)
+
+    async def recent_completed_for_double_check(self, user_id: int, provider: str, exclude_deposit_id: int, within_minutes: int = 10) -> list:
+        """[V19/PHASE_5/D-13] للتحقق المزدوج اللطيف في الإيصال (لا منع)."""
+        return await self.tsa_deposits_repo.recent_completed_for_double_check(
+            user_id, provider, exclude_deposit_id, within_minutes)
 
     # ──────────────────── Audit / Settings (4) ────────────────────
 

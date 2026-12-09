@@ -46,8 +46,15 @@ async def test_v13_1_syriatel_intro_asks_syp_and_sets_currency(monkeypatch):
     await deposit_auto.show_auto_intro(
         "tsa_syriatel", Method(), cb, st, make_customer())
     text = cb.message.edit_text.await_args.args[0]
-    assert "المبلغ بالليرة السورية" in text     # الطلب بالليرة لا بالدولار
-    assert "مثال: <code>50000" in text          # مثال واقعي بلغة الزبون
+    # [V19/PHASE_5/D-10 — تحديث التوقع بإسناد O-1، لا تمرير فشل] صياغة
+    # الطلب صارت «أرسل الآن المبلغ الذي ستُحوّله» (قالب الخطة البند أ —
+    # موجز ≤6 أسطر) والمثال الديناميكي بالليرة هو ما يعلن العملة + سطر
+    # السعر «12,500 ل.س لكل 1$» فوقه — الطلب ما زال بالليرة لا بالدولار.
+    assert "المبلغ الذي ستُحوّله" in text
+    assert "ل.س" in text and "لكل 1$" in text    # العملة معلنة صراحة
+    # [V18.1/A-6 — تحديث التوقع بقرار F-O3] المثال ديناميكي من السعر
+    # الحالي (5$×12500=62500 → 63,000) — لا أرقام صلبة قابلة للتقادم
+    assert "مثال: <code>63,000" in text
     assert "00293687" in text                    # الكود يظهر (خصوصية V8)
     assert "0992601782" not in text              # الرقم محجوب دوماً
     assert st.data["tsa_currency"] == "SYP"      # العملة مثبتة في الرحلة
@@ -93,9 +100,14 @@ async def test_v13_2_syp_amount_converted_and_echoed(monkeypatch):
 async def test_v13_3_syp_min_and_max_bounds(monkeypatch):
     """«5000 ل.س» → 40 سنتاً < الحد الأدنى → رسالة الأدنى **بالليرة**
     («12,500 ل.س») · بسعر 155 (مثال المالك الحرفي) مبلغ 2,000,000 ل.س
-    (7 خانات — دون عتبة الحارس) فوق السقف → رسالة الأقصى (1,550,000 ل.س)."""
+    (7 خانات — دون عتبة الحارس) فوق السقف → رسالة الأقصى (1,550,000 ل.س).
+
+    [V15-MIN-AUTO] الحد الأدنى التلقائي صار منفصلاً (``tsa_min_auto_cents``)
+    عن ``min_deposit`` اليدوي — يُضبط هنا صراحة إلى 100 سنت فيستقيم مقياس
+    الرسالة (12,500 ل.س) كما كان؛ الانفصال نفسه يحرسه test_v15_ux_traps."""
     from modules.wallet.handlers import deposit_auto
-    await set_kv(monkeypatch, {"min_deposit": "100", "dollar_rate": "1250000"})
+    await set_kv(monkeypatch, {"min_deposit": "100", "dollar_rate": "1250000",
+                               "tsa_min_auto_cents": "100"})
     st = FakeState({"tsa_path": "auto", "tsa_provider": "tsa_syriatel",
                     "tsa_currency": "SYP"})
     msg = FakeMsg("5000")
@@ -106,7 +118,8 @@ async def test_v13_3_syp_min_and_max_bounds(monkeypatch):
     assert st.states == []                       # بقينا في خطوة المبلغ
 
     # [مثال المالك الحرفي: 155 ل.س/$] — السقف 1,550,000 ل.س (7 خانات)
-    await set_kv(monkeypatch, {"min_deposit": "100", "dollar_rate": "15500"})
+    await set_kv(monkeypatch, {"min_deposit": "100", "dollar_rate": "15500",
+                               "tsa_min_auto_cents": "100"})
     st2 = FakeState({"tsa_path": "auto", "tsa_provider": "tsa_syriatel",
                      "tsa_currency": "SYP"})
     msg2 = FakeMsg("2000000")                   # ≈ 12,903$ > 10,000$
@@ -114,7 +127,8 @@ async def test_v13_3_syp_min_and_max_bounds(monkeypatch):
     answered2 = " ".join(str(a) for a in msg2.answer.await_args_list)
     assert "الحد الأقصى" in answered2
     assert "1,550,000" in answered2             # 10000$ × 155 ل.س/$
-    assert "رقم العملية بالخطأ" in answered2    # تلميح الحارس داخل رسالة السقف
+    # [V18.1/A-6] تلميح الحارس حُذف من رسالة السقف (تقليم عام F5-4 —
+    # تلميح واحد في الرحلة لا في كل شاشة)
 
 
 # ── 4: تحليل الإدخال البشري المتسامح (وحدة نقية) ──────────────────────────
@@ -178,7 +192,8 @@ async def test_v13_6_sham_intro_shows_currency_choice(monkeypatch):
     text = cb.message.edit_text.await_args.args[0]
     assert "0xShamAddr" in text
     assert "عملة التحويل" in text
-    assert "الليرة السورية والدولار" in text     # شام يقبل العملتين
+    # [V18.1/A-6] صياغة مضغوطة: «يُقبل ل.س و$» (≤4 أسطر — عقد النصوص)
+    assert "يُقبل ل.س و$" in text               # شام يقبل العملتين
     kb = cb.message.edit_text.await_args.kwargs["reply_markup"]
     cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
     assert "tsa_curr_syp" in cbs and "tsa_curr_usd" in cbs
@@ -200,7 +215,9 @@ async def test_v13_7_currency_buttons_set_currency(monkeypatch):
     cb = FakeCb("tsa_curr_syp")
     await deposit_auto.tsa_currency_chosen(cb, st, make_customer())
     text = cb.message.edit_text.await_args.args[0]
-    assert "بالليرة السورية" in text            # tsa_dep_amount_prompt_syp
+    # [V18.1/A-6] الصياغة الجديدة: «الليرة السورية» في العنوان و«بالليرة»
+    # في السطر — نفس المعنى بعقد ≤4 أسطر
+    assert "الليرة السورية" in text and "بالليرة" in text  # tsa_dep_amount_prompt_syp
     assert st.data["tsa_currency"] == "SYP"
     assert st.states == [DepositState.waiting_for_amount]
 

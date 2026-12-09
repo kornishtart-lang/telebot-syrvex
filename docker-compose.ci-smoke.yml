@@ -37,6 +37,42 @@ services:
   redis2:
     container_name: ci_smoke-redis2
 
+  # ── [V18.1/PHASE_F7/F7-5] بوابة انحراف المسارين (models ↔ migrations) ─────
+  # حاوية نظيفة → إقلاع البوت (create_all) → السلسلة كاملة (نفس أمر
+  # db_setup.sh: up --confirm-drop-legacy --force --yes) → verify يجب أن
+  # يخرج 0. أي انحراف مستقبلي بين مخطط النماذج ومخطط الترحيلات يُكتشف
+  # في CI لا في الإنتاج (شكوى ميدانية 8 — المسار المزدوج R-B1).
+  # التشغيل: docker compose -f docker-compose.yml -f docker-compose.ci-smoke.yml \
+  #   -p ci_smoke --profile schema-drift up --build --exit-code-from schema-drift-gate
+  schema-drift-gate:
+    build: .
+    container_name: ci_smoke-schema-drift-gate
+    profiles: ["schema-drift"]
+    depends_on:
+      db2:
+        condition: service_healthy
+    environment:
+      # direct-psql mode against the ci_smoke db2 (no docker-exec nesting)
+      POSTGRES_CONTAINER: ""
+      POSTGRES_HOST: db2
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-bot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ci_throwaway}
+      POSTGRES_DB: ${POSTGRES_DB:-telegram_shop_ci}
+      DATABASE_URL: postgresql+asyncpg://bot:ci_throwaway@db2:5432/telegram_shop_ci
+      BOT_TOKEN: "0000000000:CI_SCHEMA_DRIFT_GATE_FAKE_TOKEN_xxxxxxxxxxx"
+      ADMIN_IDS: "12345"
+      APP_ENV: ci
+    # نفس تدفق db_setup.sh حرفياً: init_db (create_all) ← السلسلة الكاملة
+    # بأعلام 0004 نفسها ← verify (exit 0 إلزامي — أي انحراف = فشل الوظيفة)
+    entrypoint: ["bash", "-lc"]
+    command: >
+      "python3 -c 'import asyncio; from database.manager import db_manager;
+      asyncio.run(db_manager.init_db())'
+      && python3 ops/db/migrate.py up --confirm-drop-legacy --force --yes
+      && python3 ops/db/migrate.py verify
+      && echo 'SCHEMA-DRIFT-GATE: clean (create_all == migration chain)'"
+
   # ── not part of the smoke surface: profiled out of the default merge ────────
   backup:
     profiles: ["disabled"]
