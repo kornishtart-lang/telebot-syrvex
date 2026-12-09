@@ -111,10 +111,10 @@ services:
 
   # ── CI-only: the S3 stand-in (ADR-0021) ────────────────────────────────────
   minio:
-    # Docker tags cannot contain colons — MinIO publishes the image tag with
-    # hyphens where the GitHub release name has colons (verified format:
-    # RELEASE.2024-10-13T13-34-11Z etc.).
-    image: minio/minio:RELEASE.2024-09-13T20-26-42Z   # R-F5: RELEASE-pinned
+    # Upstream no longer publishes prebuilt community images; this CI-only
+    # mirror compiles the official MinIO source release and publishes both
+    # Docker Hub and GHCR images. Keep the test server release-pinned.
+    image: coollabsio/minio:RELEASE.2025-10-15T17-29-55Z   # R-F5: RELEASE-pinned
     container_name: ci_bot-minio
     command: server /data --console-address ":9001"
     environment:
