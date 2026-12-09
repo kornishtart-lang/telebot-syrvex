@@ -43,7 +43,6 @@ RUN apk add --no-cache postgresql15-client gnupg curl bash supercronic tini redi
   && chown -R backup:backup /backups \
   && chown backup:backupcmd /backup_cmds \
   && chmod 2770 /backup_cmds \
-  && chown backup:backup /gnupg \
   && chmod 700 /gnupg
 USER backup
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/supercronic", "-passthrough-logs", "/etc/cron.d/backup"]

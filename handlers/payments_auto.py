@@ -71,8 +71,11 @@ async def _display_auto_methods_list(update_obj, user: Any,
         for provider, code, name_key, label_key, which in _AUTO_CAPABILITIES:
             existing = by_code.get(code)
             status = await _auto_status(provider, lang)
+            # [V21.1/FIX-T3 — بلاغ ميداني: «إعدادات المزوّد 3 مرات»] نص
+            # مُسمّى بقدرة الزر (سيريتيل/شام/USDT) بدل النص الواحد العام.
             provider_btn = types.InlineKeyboardButton(
-                text=get_text("apa_provider_btn", lang),
+                text=get_text("apa_provider_btn_named", lang,
+                              name=get_text(name_key, lang)),
                 callback_data=TsaAdminCallback(
                     action="keys" if provider == "tsa_crypto"
                     else "provider", value=which).pack())

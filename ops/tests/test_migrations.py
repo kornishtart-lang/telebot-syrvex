@@ -849,7 +849,6 @@ class TestMigrationsFunctionalDocker:
         spec = importlib.util.spec_from_file_location(
             "migrate_func_test", ROOT / "ops" / "db" / "migrate.py")
         mod = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = mod
         sys.modules["migrate"] = mod
         spec.loader.exec_module(mod)
         return mod
@@ -878,41 +877,18 @@ class TestMigrationsFunctionalDocker:
             else:
                 pytest.fail("postgres container never became ready")
 
-            # Container readiness can precede the published host-port proxy.
-            for _ in range(30):
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=1):
-                        break
-                except OSError:
-                    time.sleep(1)
-            else:
-                pytest.fail("PostgreSQL host port never became ready")
-
             # 1) boot path: create_all (same call init_db makes; conftest mocks
             #    the host settings module so we drive the engine directly)
             from sqlalchemy.ext.asyncio import create_async_engine
-            from sqlalchemy.exc import OperationalError
-            from asyncpg.exceptions import PostgresConnectionError
             from database.models import Base
 
             async def _init():
                 engine = create_async_engine(
                     f"postgresql+asyncpg://postgres:{password}"
-                    f"@127.0.0.1:{port}/{db_name}",
-                    connect_args={"ssl": False})
-                try:
-                    for attempt in range(30):
-                        try:
-                            async with engine.begin() as conn:
-                                await conn.run_sync(Base.metadata.create_all)
-                            break
-                        except (ConnectionError, OSError, OperationalError,
-                                PostgresConnectionError):
-                            if attempt == 29:
-                                raise
-                            await asyncio.sleep(0.25)
-                finally:
-                    await engine.dispose()
+                    f"@127.0.0.1:{port}/{db_name}")
+                async with engine.begin() as conn:
+                    await conn.run_sync(Base.metadata.create_all)
+                await engine.dispose()
 
             asyncio.run(_init())
 

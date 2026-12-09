@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -91,27 +90,13 @@ async def is_auto_journey_ready(provider: str) -> bool:
     return not await auto_journey_blockers(provider)
 
 
-async def pick_syriatel_account() -> tuple[Optional[str], Optional[str]]:
-    """[V8-JOURNEY-FIX] اختيار حساب سيريتيل للتناوب — يقرأه show_auto_intro:
-
-    الحسابات المؤهلة = القائمة الموحدة ``syriatel_eligible_accounts``
-    ([V20-P2/D-3] — رئيسي + إضافية بثنائي مكتمل (رقم+كود) بلا تكرار؛
-    حساب بلا كود لا يُعرض للزبون — الرقم محجوب دوماً). التناوب دقيقة
-    بدقيقة (int(time)//60 % n — بلا حالة محفوظة بلا عدّاد بلا AuditLog
-    spam) فيوزّع الإيداعات على الحسابات (حد الإيداع الأقصى لكل حساب لدى
-    سيريتيل — مطلب المالك: حسابات الأصدقاء/الأقارب).
-
-    [V20-P2/D-2 — O-3] يُستدعى **مرة واحدة لكل رحلة** من show_auto_intro
-    (الثنائي الكامل يُخزَّن في FSM) — إعادة العرض داخل نفس الرحلة (زر
-    تغيير المبلغ) لا تعيد الاختيار: تناوب بين الرحلات حصراً، وضمن
-    الرحلة الواحدة الكود لا يتبدل مهما غيّر الزبون المبلغ.
-    """
-    from services.deposit_readiness import syriatel_eligible_accounts
-    entries = await syriatel_eligible_accounts()
-    if not entries:
-        return None, None
-    idx = int(time.time() // 60) % len(entries)
-    return entries[idx]
+# [V21.3 — عرف V15-SPLIT/ADR-0003] التناوب الأحادي تقاعد من الاستهلاك
+# (عرض كل الأكواد — D-1) لكنه يُعاد تصديره هنا كـ Facade: كل مستورد قائم
+# (اختبارات V8/V20/V21 ترقّع das.pick_syriatel_account) يعمل بلا تعديل.
+from services.deposit_account_search import (  # noqa: E402,F401
+    find_syriatel_tx_any_account as _fanout_search,
+    pick_syriatel_account,
+)
 
 
 @dataclass
@@ -212,8 +197,9 @@ async def verify_and_credit(
     بترتيب القفل الموحد Deposit→User (D7/C-2).
 
     [V8-JOURNEY-FIX] ``gsm`` اختياري: حساب سيريتيل الذي اختير للتناوب عند بدء
-    الرحلة (يُخزَّن في FSM **وعلى الصف** — TH-4) — التحقق يقع على الحساب
-    الصحيح لا الرئيسي حصراً.
+    الرحلة (يُخزَّن في FSM **وعلى الصف** — TH-4) — **[V21.3/D-1]** صار «الحساب
+    المفضل أولاً» فقط: البحث يمر عبر **كل** الحسابات المؤهلة (الزبون حوّل
+    إلى أي كود — قرار المالك 2026-12-09) لا هذا الحساب حصراً.
 
     [H-4-FIX] ``system=True`` (مسار المصالحة/الإعادة النظامية): يتخطى حارس
     محاولات المستخدم — الحارس مضاد سبام المستخدمين لا يجب أن يخنق
@@ -257,9 +243,22 @@ async def verify_and_credit(
     tx = None
     try:
         # ── نداء API خارج أي جلسة DB (CORE-020) — عبر الواجهة المحايدة (D-3)
+        # [V21.3/D-1 — O-1] سيريتيل: البحث عبر **كل** الحسابات المؤهلة
+        # (الحساب المفضل للرحلة أولاً) — الزبون حوّل لأي كود؛ البوت يحدد
+        # الحساب الذي قبض المال ويستخرج العملية منه. شام كما كان حرفياً.
         if provider.endswith("syriatel"):
-            tx = await pay_provider.find_syriatel_tx(tx_id, gsm or "")
-            reject = getattr(pay_provider, "last_reject_reason", None)
+            tx, matched_gsm, reject = await _fanout_search(
+                pay_provider, tx_id, gsm or "")
+            if tx is not None and matched_gsm:
+                # الحساب الذي قبض المال فعلاً يُسجَّل على الصف (شفافية
+                # الأدمن — أي رقم من أرقام المتجر قبض) — أفضل جهد بلا قفل.
+                try:
+                    await db_manager.set_deposit_provider_gsm(
+                        deposit.id, str(matched_gsm))
+                except Exception as exc:
+                    logger.warning(
+                        "TSA: تعذر تسجيل الحساب القابض #%s (%s): %s",
+                        deposit.id, matched_gsm, exc)
             if tx is None and reject:
                 result.outcome = OUTCOME_REJECTED_CHECK
                 result.reject_reason = reject
@@ -475,7 +474,9 @@ async def verify_and_credit(
     # [V19/PHASE_2] mismatch محسوبة أعلاه بفضاء الادعاء + التسامح (F-10
     # القديم كان يقارن سنتات بالسعر اللحظي → إشعار كاذب عند انزياح السعر)
     # بعد الـ commit حصراً (ج-7): عمولة الإحالة idempotent بـ deposit_id
-    await _after_commit(deposit, tx_id, result, bot)
+    # [V21.3-F3] ``system`` يُمرَّر: المصالحة (system=True) تحتفظ بإشعار
+    # «تحديث الرصيد» للزبون؛ المسار الحي يكتفي بإيصال المعالج الموحّد.
+    await _after_commit(deposit, tx_id, result, bot, system=system)
     return result
 
 

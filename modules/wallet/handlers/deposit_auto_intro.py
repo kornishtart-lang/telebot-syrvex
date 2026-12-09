@@ -13,7 +13,7 @@ V15-SPLIT: الوظائف تنتقل مكاناً جديداً بلا أي تغ�
 from __future__ import annotations
 
 import logging
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING  # noqa: E402
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
@@ -34,8 +34,11 @@ from modules.wallet.handlers.deposit_auto_parse import (  # noqa: E402,F401
     _journey_kb,
     _lang_of,
     _syp_rate,
+    _verify_intro_kb,
     syp_example,
     store_journey_card,
+    journey_card_edit,
+    journey_card_text,
 )
 
 
@@ -44,22 +47,23 @@ async def show_auto_intro(provider: str, method, callback: CallbackQuery,
     """[S-2 / الخط الأحمر 19] شاشة تعليمات المزوّد — تفتح فور اختيار طريقة ذات
     code (بلا خطوة مبلغ وسيطة): العنوان/الكود داخل <code>{esc}</code> + السعر.
 
-    [V8-JOURNEY-FIX] سيريتيل: يُعرض **كود الحساب المختار للتناوب** فقط
-    (pick_syriatel_account — الرقم الحقيقي 09XXXXXXXX لا يصل الزبون أبداً).
+    [V21.3/D-1 — طلب المالك 2026-12-09] سيريتيل: تُعرض **كل الأكواد
+    المؤهلة معاً** (الرقم الحقيقي 09XXXXXXXX لا يصل الزبون أبداً — عقد
+    الخصوصية D-17 محفوظ) والزبون يحوّل إلى أيٍّ منها؛ التحقق المروح يحدد
+    الحساب القابض. حساب واحد → افتتاحية الكود الواحد كما كانت (بلا ضجيج).
     إن فرغت الجهة لحظة العرض (سباق مع لوحة الأدمن) → مسار يدوي صريح
     (نفس F-5) — لا وعد ⚡ كاذب.
 
-    [V20-P2/D-2 — O-3] **بطاقة مثبتة للرحلة**: أول عرض يخزّن الثنائي
-    الكامل (tsa_gsm + tsa_code) في FSM؛ كل إعادة عرض **داخل نفس الرحلة**
-    (زر «✏️ تغيير المبلغ» — render_auto_intro_again) يعيد استخدام الثنائي
-    المخزَّن ولا يستدعي pick_syriatel_account ثانية (ثغرة الميدان C3:
-    المال ذهب للبطاقة الأولى بينما tsa_gsm في FSM تغيّر للثانية → التحقق
-    على الحساب الخطأ). إعادة الاختيار = رحلة جديدة حصراً (deposit_step2
-    يصفر tsa_gsm/tsa_code كما هو اليوم).
+    [V20-P2/D-2 — O-3 · مُحدَّث V21.3] **بطاقة مثبتة للرحلة**: أول عرض
+    يخزّن قائمة الأكواد (tsa_codes) في FSM؛ كل إعادة عرض **داخل نفس
+    الرحلة** (زر «✏️ تغيير المبلغ» — render_auto_intro_again) يعيد
+    القائمة المخزَّنة نفسها. ثغرة الميدان C3 (مال ذهب لكود آخر بينما
+    tsa_gsm تغيّر) مغلقة الآن بالتصميم: البحث المروح يعثر على المال
+    في أي حساب مؤهل.
 
-    [V20-P2/D-3 — O-3] سطر الشفافية «قد يختلف كود المتجر بين الزيارات»
-    يظهر فقط عند تعدد الحسابات المؤهلة (≥2) — حساب واحد = لا ضجيج نصي
-    (يُخزَّن علمه في FSM فيُعاد عرضه في نفس الرحلة بلا إعادة قراءة).
+    [V20-P2/D-3 — O-3 · مُحدَّث V21.3] سطر الشفافية تحت كتلة الأكواد
+    يظهر فقط عند تعددها (≥2): «يمكنك التحويل إلى أي كود — التحقق يتعرّف
+    تلقائياً على الكود الذي حوّلت إليه» — حساب واحد = لا ضجيج نصي.
 
     [V13] سيريتيل: المبلغ يُطلب **بالليرة السورية** (محفظته ل.س حصراً) ·
     شام: زرّا **اختيار العملة** (ل.س/$) قبل المبلغ.
@@ -75,51 +79,73 @@ async def show_auto_intro(provider: str, method, callback: CallbackQuery,
     from services.settings_service import settings_service as _ss
     gsm: str = ""
     if provider == "tsa_syriatel":
-        # ── [V20-P2/D-2] الثنائي المخزَّن من نفس الرحلة أولاً — لا إعادة اختيار ──
+        # ── [V21.3/D-1 — طلب المالك 2026-12-09] كل الأكواد المؤهلة تُعرض
+        # معاً والزبون يحوّل إلى **أي** كود منها؛ التحقق المروح
+        # (deposit_account_search) يحدد الحساب الذي قبض المال — الزبون لا
+        # يذكر الكود أصلاً، كل ما عليه إرسال رقم عملية التحويل.
+        # الثبات داخل الرحلة (عقد D-2 بروحه): القائمة المخزَّنة تُعاد
+        # عرضها كما هي — ومع البحث المروح صار المال يُعثر عليه أياً كان
+        # الكود فثغرة C3 (مال ذهب لكود آخر) مغلقة بالتصميم لا بالتثبيت.
         data = dict(await state.get_data()) if state is not None else {}
         gsm = str(data.get("tsa_gsm") or "")
-        code = str(data.get("tsa_code") or "")
-        cards_note = bool(data.get("tsa_cards_note"))
-        if not (gsm and code):
-            from services.deposit_auto_service import pick_syriatel_account
-            gsm, code = await pick_syriatel_account()
-            if not (gsm and code):
+        codes = [str(c) for c in (data.get("tsa_codes") or []) if str(c)]
+        if not codes and str(data.get("tsa_code") or ""):
+            # رحلة قائمة تخزن الثنائي القديم (D-2) — توافق خلفي
+            codes = [str(data.get("tsa_code"))]
+        if not codes:
+            from services.deposit_readiness import syriatel_eligible_accounts
+            entries = await syriatel_eligible_accounts()
+            if not entries:
                 # سباق نادر: الكود/الرقم أُفرغ أثناء الرحلة → يدوي صريح (F-5)
                 from modules.wallet.handlers.wallet import render_manual_journey
                 return await render_manual_journey(
                     callback, state, user, method, notice=True)
-            # [V20-P2/D-3] الشفافية المشروطة: تعدد حسابات مؤهلة (≥2) فقط
-            from services.deposit_readiness import syriatel_eligible_accounts
-            cards_note = len(await syriatel_eligible_accounts()) >= 2
-        # [V19/PHASE_5/D-10 — O-1 + V-1 **مقفلة V20/O-1·O-2**] مصطلحات تطبيق
-        # سيريتيل كاش الحرفية من قرار المالك: «تحويل إلى حساب سيريتيل كاش»،
-        # تحويل يدوي حصراً، والوجهة «كود المتجر» (لا «بطاقة» ولا رقم هاتف —
-        # خصوصية V8 محفوظة).
-        text = get_text(
-            "tsa_dep_intro_syriatel", lang,
-            code=esc(code), rate=f"{rate:,.0f}",
-            example=syp_example(rate),
-            menu_transfer=get_text("tsa_menu_transfer", lang),
-            menu_to_card=get_text("tsa_menu_to_card", lang))
-        if cards_note:
-            # D-3: السطر تحت الكود مباشرة (أول سطر يحمله)
-            note = get_text("tsa_dep_cards_note", lang)
-            lines = text.split("\n")
-            for i, ln in enumerate(lines):
-                if "<code>" in ln and code in ln:
-                    lines.insert(i + 1, note)
-                    break
-            else:
-                lines.append(note)
-            text = "\n".join(lines)
+            codes = [c for _g, c in entries]
+            if not gsm:
+                gsm = str(entries[0][0])
+            await state.update_data(tsa_codes=codes)
+        multi = len(codes) >= 2
+        cards_note = multi
+        # [V19/PHASE_5/D-10 — O-1 + V-1 **مقفلة V20/O-1·O-2** · مُستبدلة
+        # بعقد V21-NOVA-PARITY (قرار المالك 2026-12-09 — «هكذا يجب أن يكون
+        # عنا السيريتيل كاش» بلقطة بوت نوفا المرجعية)]: البطاقة تعرض
+        # كود المتجر + سطر سعر الصرف + سطر الحد الأدنى (دولار + مكافئ ل.س)
+        # + ملاحظة «✅ تحقق من الدفعة» — بلا خطوة إدخال مبلغ نصية: المبلغ
+        # يُستخلص من عملية التحويل نفسها عند التحقق (التحويل يدوي حصراً
+        # والوجهة «كود المتجر» — مصطلحات O-1/O-2 محفوظة حرفياً).
+        min_auto_cents = await settings_service.get_tsa_min_auto_cents()
+        min_usd = Decimal(int(min_auto_cents)) / Decimal("100")
+        min_syp = (min_usd * rate).quantize(
+            Decimal("0.01"), rounding=ROUND_CEILING)
+        if multi:
+            # كل كود في سطره الخاص تحت الآخر — وسطر «أي كود» تحت الكتلة
+            codes_block = "\n".join(f"<code>{esc(c)}</code>" for c in codes)
+            codes_block += "\n" + get_text("tsa_dep_cards_note", lang)
+            text = get_text(
+                "tsa_dep_intro_syriatel_multi", lang,
+                codes=codes_block, rate=f"{rate:,.0f}",
+                min_usd=f"{min_usd:.2f}", min_syp=f"{min_syp:,.2f}")
+        else:
+            text = get_text(
+                "tsa_dep_intro_syriatel", lang,
+                code=esc(codes[0]), rate=f"{rate:,.0f}",
+                min_usd=f"{min_usd:.2f}", min_syp=f"{min_syp:,.2f}")
         await state.update_data(
             tsa_path="auto", tsa_provider=provider,
             method_id=getattr(method, "id", None),
             method_name=method.name, tsa_nf_attempt=0, tsa_gsm=gsm,
-            tsa_code=code, tsa_cards_note=cards_note,
-            tsa_currency="SYP", amount_syp=None)
-        await state.set_state(DepositState.waiting_for_amount)
-        reply_markup = _journey_kb(lang)
+            tsa_code=codes[0], tsa_codes=codes, tsa_cards_note=cards_note,
+            tsa_currency="SYP", amount_syp=None,
+            # [V21-NOVA] رحلة بلا ادعاء مبلغ + السعر المثبّت لحظة العرض
+            # (يُمرَّر للصف عند إنشائه — ائتمان بنفس سعر البطاقة المعروضة
+            # داخل نافذة ساعتين كما في V19/D-4).
+            amount_usd=None,
+            fx_rate_pinned=str(rate))
+        # [V21-NOVA] لا خطوة مبلغ: الزبون يحوّل ما يشاء (≥ الحد الأدنى)
+        # ثم يضغط «✅ تحقق من الدفعة» (أو يرسل رقم العملية مباشرة — الحارس
+        # نفسه). الحالة تُفتح على خطوة الرقم حصراً.
+        await state.set_state(DepositState.waiting_for_tx_id)
+        reply_markup = _verify_intro_kb(lang)
     else:
         text = get_text(
             "tsa_dep_intro_sham", lang,
@@ -181,7 +207,9 @@ async def render_auto_intro_again(callback: CallbackQuery, state: FSMContext,
     """[V8-JOURNEY-FIX] زر «✏️ تغيير المبلغ» داخل المسار التلقائي — إعادة
     شاشة S-2 (تعليمات المزوّد/الكود) مع إعادة اختيار حساب التناوب لسيريتيل
     ثم العودة لخطوة المبلغ. يقرأ المزوّد والطريقة من FSM (بلا معامِلات).
-    [V13] شام: يعيد أيضاً خطوة اختيار العملة (زيارة كاملة للخطوة 1)."""
+    [V13] شام: يعيد أيضاً خطوة اختيار العملة (زيارة كاملة للخطوة 1).
+    [V21-NOVA] سيريتيل: يعيد افتتاحية نوفا (زر التحقق) — أزرار الرسائل
+    القديمة العالقة تعيد الزبون لنفس نقطة البداية بلا انقطاع."""
     data = await state.get_data()
     provider = str(data.get("tsa_provider") or "tsa_sham")
 
@@ -192,3 +220,56 @@ async def render_auto_intro_again(callback: CallbackQuery, state: FSMContext,
     method = _Method(data.get("method_id"),
                      str(data.get("method_name") or ""))
     await show_auto_intro(provider, method, callback, state, user)
+
+
+@router.callback_query(F.data == "tsa_verify_payment")
+async def tsa_verify_payment_clicked(callback: CallbackQuery,
+                                     state: FSMContext, user):
+    """[V21-NOVA-PARITY — قرار المالك 2026-12-09] زر «✅ تحقق من الدفعة» —
+    نقطة تحوّل رحلة سيريتيل بنمط بوت نوفا: الزبون حوّل فعلاً ثم ضغط الزر ←
+    البطاقة (نفسها — تحرير في المكان، عقد D-8) تصبح «بانتظار رقم العملية»
+    ويُنشأ صف PENDING بالسعر المثبّت **قبل أي نداء API** (عقد D6 محفوظ —
+    المبلغ صفر: الفعلي يُستخلص من عملية التحويل عند التحقق لا من ادعاء).
+
+    حارس السياق (عرف RBAC-SYNC/tsa_curr_*): زر عابر من رحلة انتهت/بلا
+    سياق سيريتيل يُجاب بلطف (tsa_dep_stale_button) لا بتحويل غامض —
+    السياق في FSM هو مصدر الحقيقة. الضغط المزدوج: صف واحد يعاد استخدامه
+    (get_or_create) والبطاقة نفسها → «not modified» يُحتمل بصمت."""
+    lang = _lang_of(user)
+    try:
+        data = await state.get_data()
+        if (data.get("tsa_path") != "auto"
+                or data.get("tsa_provider") != "tsa_syriatel"):
+            await callback.answer(
+                get_text("tsa_dep_stale_button", lang), show_alert=True)
+            return
+
+        from database.manager import db_manager
+        deposit = await db_manager.get_or_create_auto_deposit(
+            user_id=user.telegram_id,
+            provider="tsa_syriatel",
+            amount_cents=0,          # [V21-NOVA] بلا ادعاء — الفعلي عند التحقق
+            method_name=str(data.get("method_name") or ""),
+            currency="SYP", raw_amount_text="",
+            provider_gsm=str(data.get("tsa_gsm") or "") or None,  # [TH-4]
+            fx_rate_pinned=str(data.get("fx_rate_pinned") or "") or None)
+        await state.update_data(tsa_deposit_id=deposit.id)
+        await state.set_state(DepositState.waiting_for_tx_id)
+
+        card = journey_card_text(
+            lang, deposit.id, str(data.get("method_name") or ""),
+            get_text("tsa_dep_amount_auto", lang))
+        try:
+            await callback.message.edit_text(
+                card, reply_markup=_journey_kb(lang), parse_mode="HTML")
+        except Exception as exc:
+            # «not modified» (ضغطة مزدوجة): البطاقة تعرض الحالة المطلوبة
+            # أصلاً — نجاح صامت (نفس عقد journey_card_edit).
+            if "not modified" not in str(exc).lower():
+                raise
+        # [V19/D-8] هذه البطاقة نفسها تُحرَّر عبر بقية الرحلة.
+        await store_journey_card(state, callback.message)
+        await callback.answer(get_text("tsa_verify_toast", lang))
+    except Exception as e:
+        logger.error("Error in tsa_verify_payment_clicked: %s", e)
+        await callback.answer(get_text("err_generic_short", lang))

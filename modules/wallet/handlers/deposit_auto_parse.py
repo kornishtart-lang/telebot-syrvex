@@ -64,6 +64,25 @@ def _journey_kb(lang: str, with_change_amount: bool = False):
     return kb.as_markup()
 
 
+def _verify_intro_kb(lang: str):
+    """[V21-NOVA-PARITY — قرار المالك 2026-12-09] كيبورد افتتاحية سيريتيل
+    بنمط بوت نوفا المرجعي: زر «✅ تحقق من الدفعة» وحده في الصف الأول
+    (نقطة التحول للرحلة — يحلّ محل إدخال المبلغ النصي)، ثم إبحار V8
+    (تغيير الطريقة + العودة للقائمة الرئيسية) — لا زبون عالق أبداً."""
+    kb = InlineKeyboardBuilder()
+    kb.row(InlineKeyboardButton(
+        text=get_text("btn_tsa_verify_payment", lang),
+        callback_data="tsa_verify_payment"))
+    kb.row(
+        InlineKeyboardButton(
+            text=get_text("btn_dep_change_method", lang),
+            callback_data="wallet:deposit"),
+        InlineKeyboardButton(
+            text=get_text("btn_back_main_menu", lang),
+            callback_data="wallet:main"))
+    return kb.as_markup()
+
+
 def _currency_kb(lang: str):
     """[V13] كيبورد اختيار عملة شام كاش: زرّا العملة + إبحار الرحلة."""
     kb = InlineKeyboardBuilder()
@@ -180,9 +199,13 @@ def _claim_raw_text(data: dict, amount_usd: Decimal) -> str:
     return str(amount_usd)
 
 
-def _claim_display(data: dict, amount_usd: Decimal) -> str:
+def _claim_display(data: dict, amount_usd: Decimal, lang: str = "ar") -> str:
     """[V13] صدى المبلغ في رسائل الزبون: ل.س + المكافئ بالدولار معاً
-    («50,000 ل.س (≈ 4.00$)») أو «20.00$» — الزبون لا يخمن أبداً."""
+    («50,000 ل.س (≈ 4.00$)») أو «20.00$» — الزبون لا يخمن أبداً.
+
+    [V21-NOVA-PARITY] رحلة بلا ادعاء مبلغ (افتتاحية نوفا: زر «تحقق من
+    الدفعة» بدل خطوة المبلغ) → المبلغ يُستخلص من عملية التحويل نفسها
+    عند التحقق — لا عرض «0.00$» مضلل على بطاقة الرحلة."""
     if _claim_currency(data) == "SYP":
         amount_syp = data.get("amount_syp")
         if amount_syp is not None:
@@ -191,6 +214,8 @@ def _claim_display(data: dict, amount_usd: Decimal) -> str:
                         f"(≈ {amount_usd:.2f}$)")
             except (InvalidOperation, ValueError):
                 pass
+    if not amount_usd or amount_usd <= 0:
+        return get_text("tsa_dep_amount_auto", lang)
     return f"{amount_usd:.2f}$"
 
 
@@ -238,8 +263,17 @@ async def journey_card_edit(bot, state, fallback_message, text: str,
     msg_id = data.get("journey_card_msg_id")
     if chat_id and msg_id and bot is not None:
         try:
+            # [V21.3-F1 — جذر بلاغ الميدان «البوت يصبح عشوائي ويرسل العديد
+            # من الأزرار»] الاستدعاء كان موضعياً: ``edit_message_text(chat_id,
+            # msg_id, text)`` — لكن توقيع aiogram 3.x يضع ``text`` أولاً
+            # حصراً (chat_id/message_id معاملات تالية)، فكان النداء يرمي
+            # ValidationError في **كل** تحرير للبطاقة → السقوط الدائم لفرع
+            # «بطاقة بديلة» (رسالة جديدة بكيبورد خاص عند كل خطوة) — كومة
+            # رسائل وأزرار متراكبة بالضبط كما في لقطات الميدان. الاختبارات
+            # لم تبصره لأن MockBot لا يتحقق من ترتيب الوسائط. النداء الآن
+            # بوسائط كلمات مفتاحية حصراً — يطابق التوقيع مهما تغير موضعُه.
             await bot.edit_message_text(
-                chat_id, msg_id, text,
+                text=text, chat_id=chat_id, message_id=msg_id,
                 reply_markup=reply_markup, parse_mode="HTML")
             return True
         except Exception as exc:

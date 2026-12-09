@@ -37,6 +37,7 @@ AGGREGATED_CHILDREN = (
     "handlers.payments_code",
     "handlers.payments_manual",
     "handlers.payments_auto",
+    "handlers.payments_edit",
     # modules/admin/handlers/admin_pay_queues.py يُلحق أبناءه
     "modules.admin.handlers.admin_pay_queue_tabs",
     "modules.admin.handlers.admin_pay_balances",
@@ -63,6 +64,7 @@ _BANNED_DIRECT_INCLUDES = {
     "dp.include_router(payments_code.router)": "handlers/payments.py",
     "dp.include_router(payments_manual.router)": "handlers/payments.py",
     "dp.include_router(payments_auto.router)": "handlers/payments.py",
+    "dp.include_router(payments_edit.router)": "handlers/payments.py",
     "dp.include_router(admin_pay_queue_tabs.router)":
         "modules/admin/handlers/admin_pay_queues.py",
     "dp.include_router(admin_pay_queue_tabs_module.router)":

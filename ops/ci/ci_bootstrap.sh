@@ -79,15 +79,6 @@ echo "==> [ci-bootstrap 2/5] pg_monitor role (postgres-exporter — pg_monitor O
 echo "    role ready (pg_monitor granted, no table access)"
 
 echo "==> [ci-bootstrap 3/5] MinIO bucket (runner-side rclone → loopback only)"
-minio_ready=""
-for _ in $(seq 1 60); do
-    if curl --fail --silent --show-error "http://localhost:${CI_MINIO_PORT}/minio/health/ready" >/dev/null 2>&1; then
-        minio_ready=1
-        break
-    fi
-    sleep 2
-done
-[[ -n "$minio_ready" ]] || { echo "❌ [ci-bootstrap] MinIO not ready within 120s" >&2; exit 1; }
 BUCKET="${CLOUD_PATH#*:}"; BUCKET="${BUCKET%%/*}"
 export RCLONE_CONFIG_OFFSITE_TYPE=s3
 export RCLONE_CONFIG_OFFSITE_PROVIDER=Minio
@@ -107,7 +98,7 @@ Name-Real: CI Staging Backup
 Name-Email: ci-staging@invalid
 Expire-Date: 0
 %commit'
-"${DC[@]}" exec -T backup sh -c "printf '%s\n' '$KEYPARAMS' > /tmp/kparams && gpg --homedir /gnupg --batch --gen-key /tmp/kparams && rm -f /tmp/kparams"
+"${DC[@]}" exec -T backup sh -c "printf '%s\n' '$KEYPARAMS' > /tmp/kparams && gpg --homedir /gnupg --batch --gen-key /tmp/kparams && rm -f /tmp/kparams" >/dev/null 2>&1
 KEYID="$("${DC[@]}" exec -T backup gpg --homedir /gnupg --list-keys --with-colons 2>/dev/null \
     | awk -F: '/^pub/ {print $5; exit}')"
 [[ -n "$KEYID" ]] || { echo "❌ [ci-bootstrap] GPG keypair generation failed" >&2; exit 1; }

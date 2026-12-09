@@ -74,38 +74,46 @@ def test_f56_cash_transfer_directive_present():
     """[V18.1/F5-6/3 — قرار F-O4] كان يفحص «تحويل كاش/دفع لحساب».
 
     [V19/PHASE_5/D-10 + O-1 — تحديث التوقع بإسناد، لا تمرير فشل]: بلاغ
-    الميدان B-1 أثبت أن تطبيق سيريتيل كاش لا يحوي بندين بهذين الاسمين
-    أصلاً — استُبدلا بمسار التدفق بمصطلحات التطبيق من مفتاحي
-    tsa_menu_transfer/tsa_menu_to_card.
+    الميدان B-1 → مسار التدفق بمصطلحات التطبيق (tsa_menu_*).
 
-    [V20-P2/O-1 · O-2 — تحديث التوقع بإسناد إقفال V-1 (قرار المالك
-    الحرفي 2026-12-09)، لا تمرير فشل]: «التحويل» ← «تحويل إلى حساب
-    سيريتيل كاش» · التحويل يدوي حصراً (سطر المسار يسبقه التصريح) ·
-    الوجهة «كود المتجر» لا «بطاقة» — «اكتب كود فقط» (O-2 حرفياً)."""
+    [V20-P2/O-1 · O-2 — إقفال V-1]: «تحويل يدوي حصراً» · الوجهة «كود
+    المتجر» (لا «بطاقة»).
+
+    [V21-NOVA-PARITY — تحديث التوقع بإسناد قرار المالك 2026-12-09 («هكذا
+    يجب أن يكون عنا السيريتيل كاش» بلقطة بوت نوفا المرجعي)، لا تمرير
+    فشل]: البطاقة تُبنى بنمط نوفا — مسار قوائم التطبيق (tsa_menu_*) حُذف
+    مع المفتاحين نهائياً، وحلّ محله عقد البطاقة المرجعية: كود المتجر +
+    سطر سعر الصرف + سطر الحد الأدنى (دولار + مكافئ ل.س) + توجيه زر
+    «✅ تحقق من الدفعة» (نقطة التحول بلا خطوة مبلغ). مصطلحات O-1/O-2
+    (يدوي حصراً · كود المتجر) تبقى حرفية."""
     for lang, store_code in (("ar", "كود المتجر"), ("en", "Store code")):
         data = _load(lang)
         intro = data["tsa_dep_intro_syriatel"]
-        # مسار التدفق الحرفي بمصطلحات التطبيق (القوالب تُملأ من المفتاحين)
-        assert "{menu_transfer}" in intro and "{menu_to_card}" in intro, (
-            f"{lang}: مسار التدفق بمصطلحات التطبيق غائب")
-        # المفتاحان موجودان وغير فارغين (V-1 مقفلة بقيم المالك النهائية)
-        assert data["tsa_menu_transfer"].strip(), f"{lang}: tsa_menu_transfer فارغ"
-        assert data["tsa_menu_to_card"].strip(), f"{lang}: tsa_menu_to_card فارغ"
-        assert ("سيريتيل كاش" in data["tsa_menu_to_card"]
-                or "Syriatel Cash" in data["tsa_menu_to_card"]), (
-            f"{lang}: قيمة tsa_menu_to_card ليست حساب سيريتيل كاش (O-1)")
+        # عقد بطاقة نوفا: الكود + السعر + الحد الأدنى + توجيه زر التحقق
+        assert "<code>{code}</code>" in intro, f"{lang}: الكود غائب"
+        assert "{rate}" in intro, f"{lang}: سطر السعر غائب"
+        assert "{min_usd}" in intro and "{min_syp}" in intro, (
+            f"{lang}: سطر الحد الأدنى غائب")
+        # مفاتيح نوفا الجديدة موجودة وغير فارغة
+        for k in ("btn_tsa_verify_payment", "btn_back_main_menu",
+                  "tsa_dep_amount_auto", "tsa_verify_toast"):
+            assert data[k].strip(), f"{lang}/{k}: فارغ"
+        # مسار القوائم أُزيل نهائياً (المفتاحان حُذفا من اللغتين)
+        assert "tsa_menu_transfer" not in data, f"{lang}: tsa_menu_transfer باقٍ"
+        assert "tsa_menu_to_card" not in data, f"{lang}: tsa_menu_to_card باقٍ"
         # «كود المتجر» (O-2) — لا «بطاقة» في أي لغة
         assert store_code in intro, f"{lang}: مصطلح كود المتجر غائب"
         if lang == "ar":
             assert "بطاقة" not in intro, "ar: مصطلح البطاقة عاد (O-2)"
             assert "تحويل يدوي حصراً" in intro, "ar: تصريح اليدوي غائب (O-1)"
+            assert "تحقق من الدفعة" in intro, "ar: توجيه زر التحقق غائب"
         else:
-            # «card» بلا الحوافظ (اسم {menu_to_card} نفسه يحوي card)
-            assert "card" not in intro.replace("{menu_to_card}", "").lower(), (
+            assert "card" not in intro.replace("{code}", "").lower(), (
                 "en: card عاد (O-2)")
             assert "manual transfer only" in intro, "en: manual-only غائب (O-1)"
-        # الكود معروض فوق التوجيه (موضع بارز)
-        assert intro.index("<code>{code}</code>") < intro.index("{menu_transfer}"), (
+            assert "Verify payment" in intro, "en: توجيه زر التحقق غائب"
+        # الكود فوق توجيه الزر (موضع بارز)
+        assert intro.index("<code>{code}</code>") < intro.index("الدفع" if lang == "ar" else "payment"), (
             f"{lang}: الكود ليس فوق التوجيه")
         # تذكير السطر الواحد في شاشة إدخال رقم العملية (بطاقة D-8)
         hint = data["tsa_dep_card_tx_hint"]
@@ -194,11 +202,15 @@ def test_f53_syp_example_invalid_rate_defensive():
 
 
 def test_f53_no_hard_50000_in_syp_example_keys():
-    """[F5-3] المفاتيح الأربعة ذات الرقم الصلب القديم (50000) صارت تحمل
-    {example} الديناميكي حصراً (ar/en)."""
+    """[F5-3] المفاتيح ذات الرقم الصلب القديم (50000) صارت تحمل {example}
+    الديناميكي حصراً (ar/en).
+
+    [V21-NOVA-PARITY — تحديث التوقع بإسناد قرار المالك 2026-12-09]:
+    tsa_dep_intro_syriatel لم يعد شاشة إدخال مبلغ أصلاً (بطاقة نوفا بلا
+    {example}) — يُفحص اليوم في عقد بطاقة نوفا (F56 أعلاه)."""
     for lang in ("ar", "en"):
         data = _load(lang)
         for k in ("tsa_dep_amount_first_syp", "tsa_dep_amount_prompt_syp",
-                  "tsa_dep_intro_syriatel", "tsa_dep_invalid_syp"):
+                  "tsa_dep_invalid_syp"):
             assert "{example}" in data[k], f"{lang}/{k}: بلا معامل {{example}}"
             assert "50000" not in data[k], f"{lang}/{k}: الرقم الصلب عاد!"

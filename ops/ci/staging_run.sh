@@ -173,9 +173,9 @@ jassert "$WORK/backup_state.json" "d.get('targets', {}).get('telegram') in ('ok'
 jassert "$WORK/backup_state.json" "d.get('last_artifact') == '$ARTIFACT'" "state last_artifact matches the ack"
 sidecar_sh "test -f \"/backups/$ARTIFACT\" && test -f \"/backups/$ARTIFACT.sig\"" \
     || die "artifact or .sig missing on /backups (container view)"
-sidecar_sh "test \"\$(stat -c %a \"/backups/$ARTIFACT\")\" = 640 && test \"\$(stat -c %a \"/backups/$ARTIFACT.sig\")\" = 640" \
-    || die "artifact/.sig permissions are not 640 (backupcmd group-read contract)"
-echo "    artifact=$ARTIFACT (state ok, cloud ok, perms 640)"
+sidecar_sh "test \"\$(stat -c %a \"/backups/$ARTIFACT\")\" = 600 && test \"\$(stat -c %a \"/backups/$ARTIFACT.sig\")\" = 600" \
+    || die "artifact/.sig permissions are not 600 (umask 077 contract)"
+echo "    artifact=$ARTIFACT (state ok, cloud ok, perms 600)"
 
 # ═════════════════════════════════════════════════════════════════════════════
 CURRENT_STEP="cloud asserts (MinIO objects)"
@@ -344,13 +344,7 @@ GOOD="$(newest_daily)"
 CODE="$(printf '%s' "$GOOD" | grep -oE '[0-9]{8}' | head -1)"
 [[ "$CODE" =~ ^[0-9]{8}$ ]] || die "cannot derive the YYYYMMDD code from $GOOD"
 GOOD_PHASE="$(guard_restore "$GOOD" "$CODE")"
-if [[ "$GOOD_PHASE" != "done" ]]; then
-    RESTORE_FAILURE_STATE="$(sidecar_sh 'cat /backup_cmds/restore_state.json' 2>/dev/null || echo unavailable)"
-    echo "    restore_state=${RESTORE_FAILURE_STATE:0:500}"
-    echo "    recent backup sidecar diagnostics (last 120 container log lines):"
-    "${DC[@]}" logs --no-color --tail=120 backup 2>&1 || true
-    die "guarded restore happy path ended in phase '${GOOD_PHASE}' (expected done)"
-fi
+[[ "$GOOD_PHASE" == "done" ]] || die "guarded restore happy path ended in phase '${GOOD_PHASE}' (expected done)"
 sidecar_sh 'cat /backup_cmds/restore_state.json' > "$WORK/restore_state.json" 2>/dev/null || true
 jassert "$WORK/restore_state.json" "d.get('phase') == 'done'" "restore_state.json terminal phase done"
 # corrupted variant: the tampered artifact from injection A — the protocol

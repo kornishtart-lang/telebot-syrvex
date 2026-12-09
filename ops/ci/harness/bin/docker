@@ -88,9 +88,9 @@ sim_backup() { # <tier>
     name="db_backup_${tier}_$(date +%Y%m%d_%H%M%S).sql.gz.gpg"
     f="$H/backups/$name"
     head -c $((2048 + $$ % 512)) /dev/urandom > "$f" 2>/dev/null
-    chmod 640 "$f"
+    chmod 600 "$f"
     printf 'FAKESIG-%s-%s' "$tier" "$name" > "$f.sig"
-    chmod 640 "$f.sig"
+    chmod 600 "$f.sig"
     cp "$f.sig" "$H/.sigreg/$name.sig" 2>/dev/null || true
     if ! planted cloud_upload_skip; then
         mkdir -p "$H/cloud/backups/$tier"

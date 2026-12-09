@@ -178,10 +178,11 @@ async def test_g1_old_header_button_answered_gently():
 # ══ G-2: بطاقة مثبتة للرحلة + مصطلحات V-1 المقفلة (O-1/O-2/O-3) ═══════════
 
 async def test_g2_one_pick_per_journey_same_literal_code(monkeypatch):
-    """[V20-P2/D-2 — بلاغ C3 حرفياً] بطاقة مثبتة للرحلة: أول عرض يختار
-    ويسجّل الثنائي (tsa_gsm + tsa_code) في FSM؛ **إعادة العرض داخل نفس
-    الرحلة** تعيد استخدام الثنائي ولا تستدعي pick_syriatel_account إلا
-    مرة واحدة (عدّاد) — نفس الكود الحرفي في العرضين (لا تناوب داخلي)."""
+    """[V20-P2/D-2 · مُحدَّث V21.3/D-1] بطاقة مثبتة للرحلة: أول عرض يقرأ
+    الأكواد المؤهلة ويسجّلها (tsa_codes + tsa_gsm + tsa_code) في FSM؛
+    **إعادة العرض داخل نفس الرحلة** يعيد القائمة المخزّنة نفسها (لا تناوب
+    داخلي). التناوب الأحادي (pick_syriatel_account) تقاعد مع عرض كل الأكواد
+    — صفر استدعاءات له (عهد V21.3: الزبون يرى الكود(الأكواد) كلها)."""
     from modules.wallet.handlers import deposit_auto_intro as intro
     from services import deposit_auto_service as das
 
@@ -208,14 +209,16 @@ async def test_g2_one_pick_per_journey_same_literal_code(monkeypatch):
     assert "00293687" in first and "0992601782" not in first   # الكود لا الرقم
     assert st.data["tsa_gsm"] == "0992601782"
     assert st.data["tsa_code"] == "00293687"
+    assert st.data["tsa_codes"] == ["00293687"]
 
     # إعادة عرض **داخل نفس الرحلة** (زر تغيير المبلغ يستدعي نفس الدالة)
     cb2 = FakeCb("wallet:amount")
     await intro.show_auto_intro("tsa_syriatel", method, cb2, st, make_customer())
     second = cb2.message.edit_text.await_args.args[0]
     assert "00293687" in second
-    assert calls["n"] == 1                     # pick واحدة للرحلة الواحدة (D-2)
+    assert calls["n"] == 0                     # التناوب تقاعد (V21.3/D-1)
     assert st.data["tsa_gsm"] == "0992601782"  # الثنائي لم يتبدل
+    assert st.data["tsa_codes"] == ["00293687"]
 
 
 async def test_g2_amount_change_button_reuses_stored_pair(monkeypatch):
@@ -248,9 +251,12 @@ async def test_g2_amount_change_button_reuses_stored_pair(monkeypatch):
 
 
 async def test_g2_cards_note_only_when_multiple_accounts(monkeypatch):
-    """[V20-P2/D-3 — O-3] سطر الشفافية «قد يختلف كود المتجر بين الزيارات»
-    يظهر **فقط عند تعدد الحسابات المؤهلة (≥2)** — حساب واحد = لا ضجيج
-    نصي، وتعدد = السطر تحت الكود مباشرة."""
+    """[V20-P2/D-3 · مُحدَّث V21.3/D-1 — طلب المالك 2026-12-09] عند تعدد
+    الحسابات المؤهلة (≥2): الافتتاحية تُظهر **كل** الأكواد معاً (كل كود
+    في سطره الخاص) وسطر الشفافية الجديد «يمكنك التحويل إلى أي كود —
+    التحقق يتعرّف تلقائياً...» تحت كتلة الأكواد مباشرة؛ حساب واحد =
+    افتتاحية الكود الواحد بلا سطر شفافية (لا ضجيج نصي). عبار التناوب
+    القديم («قد يختلف كود المتجر بين الزيارات») سقط مع عقده."""
     from modules.wallet.handlers import deposit_auto_intro as intro
     from services import deposit_auto_service as das
     from services import deposit_readiness as dr
@@ -261,7 +267,7 @@ async def test_g2_cards_note_only_when_multiple_accounts(monkeypatch):
     await set_kv(monkeypatch, {"dollar_rate": "1250000"})
     method = _Method(5, "سيريتيل كاش", "syriatel_cash")
 
-    # حساب واحد → بلا سطر شفافية (لا ضجيج نصي)
+    # حساب واحد → افتتاحية الكود الواحد بلا سطر شفافية (لا ضجيج نصي)
     async def _one():
         return [("0992601782", "00293687")]
     monkeypatch.setattr(dr, "syriatel_eligible_accounts", _one)
@@ -269,10 +275,11 @@ async def test_g2_cards_note_only_when_multiple_accounts(monkeypatch):
     st = FakeState()
     await intro.show_auto_intro("tsa_syriatel", method, cb, st, make_customer())
     text = cb.message.edit_text.await_args.args[0]
-    assert "قد يختلف كود المتجر" not in text
+    assert "الأكواد أعلاه" not in text and "قد يختلف" not in text
     assert st.data["tsa_cards_note"] is False
+    assert st.data["tsa_codes"] == ["00293687"]
 
-    # حسابان → السطر يظهر تحت الكود مباشرة
+    # حسابان → كل الأكواد + السطر الجديد تحت الكتلة مباشرة
     async def _two():
         return [("0992601782", "00293687"), ("0995556677", "11336699")]
     monkeypatch.setattr(dr, "syriatel_eligible_accounts", _two)
@@ -280,36 +287,44 @@ async def test_g2_cards_note_only_when_multiple_accounts(monkeypatch):
     st2 = FakeState()
     await intro.show_auto_intro("tsa_syriatel", method, cb2, st2, make_customer())
     text2 = cb2.message.edit_text.await_args.args[0]
-    assert "قد يختلف كود المتجر" in text2
+    assert "00293687" in text2 and "11336699" in text2      # كل الأكواد ظاهرة
+    assert "0992601782" not in text2 and "0995556677" not in text2   # لا أرقام
+    assert "الأكواد أعلاه" in text2 and "قد يختلف" not in text2  # السطر الجديد
     lines = [ln for ln in text2.split("\n")]
-    code_idx = next(i for i, ln in enumerate(lines) if "00293687" in ln)
-    note_idx = next(i for i, ln in enumerate(lines) if "قد يختلف" in ln)
-    assert note_idx == code_idx + 1          # تحت الكود مباشرة
+    last_code_idx = max(i for i, ln in enumerate(lines)
+                        if "11336699" in ln or "00293687" in ln)
+    note_idx = next(i for i, ln in enumerate(lines) if "الأكواد أعلاه" in ln)
+    assert note_idx == last_code_idx + 1          # تحت كتلة الأكواد مباشرة
     assert st2.data["tsa_cards_note"] is True
+    assert st2.data["tsa_codes"] == ["00293687", "11336699"]
+    assert st2.data["tsa_gsm"] == "0992601782"    # المفضل أولاً (TH-4)
 
 
 async def test_g2_v1_locked_terms_in_journey_texts():
     """[V20-P2/O-1 · O-2 — إقفال V-1] مصطلحات تطبيق سيريتيل كاش الحرفية
-    في نصوص الرحلة: «تحويل إلى حساب سيريتيل كاش» · تحويل يدوي حصراً ·
-    الوجهة «كود المتجر» (لا «بطاقة») — في العربية والإنجليزية معاً."""
+    في نصوص الرحلة: تحويل يدوي حصراً · الوجهة «كود المتجر» (لا «بطاقة»)
+    — في العربية والإنجليزية معاً.
+
+    [V21-NOVA-PARITY — تحديث التوقع بإسناد قرار المالك 2026-12-09 («هكذا
+    يجب أن يكون عنا السيريتيل كاش» بلقطة بوت نوفا المرجعي)، لا تمرير فشل]:
+    بطاقة الافتتاح تُبنى بمعاملات نوفا (code/rate/min_usd/min_syp — بلا
+    menu_transfer/menu_to_card/{example}: مسار القوائم حُذف مع المفتاحين)؛
+    يبقى عقد المصطلحات المقفلة حرفياً (يدوي حصراً · كود المتجر · لا بطاقة)."""
     from utils.translations import get_text
     intro = get_text("tsa_dep_intro_syriatel", "ar", code="00293687",
-                     rate="12500", example="63,000",
-                     menu_transfer=get_text("tsa_menu_transfer", "ar"),
-                     menu_to_card=get_text("tsa_menu_to_card", "ar"))
+                     rate="12500", min_usd="0.10", min_syp="1,250.00")
     assert "كود المتجر" in intro and "بطاقة" not in intro
     assert "تحويل يدوي حصراً" in intro
-    assert "تحويل إلى حساب سيريتيل كاش" in intro
+    assert "00293687" in intro and "12500" in intro
+    assert "0.10" in intro and "1,250.00" in intro       # الحد الأدنى دولار+ل.س
     not_found = get_text("tsa_dep_not_found", "ar", attempt="2")
     assert "كود المتجر الصحيح" in not_found and "بطاقة" not in not_found
 
     intro_en = get_text("tsa_dep_intro_syriatel", "en", code="00293687",
-                        rate="12500", example="63,000",
-                        menu_transfer=get_text("tsa_menu_transfer", "en"),
-                        menu_to_card=get_text("tsa_menu_to_card", "en"))
+                        rate="12500", min_usd="0.10", min_syp="1,250.00")
     assert "Store code" in intro_en and "card" not in intro_en.lower()
     assert "manual transfer only" in intro_en
-    assert "Transfer to Syriatel Cash account" in intro_en
+    assert "00293687" in intro_en and "12500" in intro_en
 
 
 # ══ G-3: بطاقة واحدة للخطأ — صفر رسائل في خطوة الرقم (O-5/D-1) ═══════════
@@ -363,7 +378,7 @@ async def test_g3_wrong_number_zero_messages_one_card(monkeypatch):
     assert msg.answer.await_args_list == []      # صفر رسائل جديدة (C5)
     edits = bot.edit_message_text.await_args_list
     assert len(edits) == 2                       # جارٍ التحقق ← لم نعثر
-    err_text = edits[-1].args[2]
+    err_text = edits[-1].kwargs["text"]
     assert "لم نعثر" in err_text and "من 3" in err_text
     assert "إيداع #77" in err_text               # هوية الرحلة نفسها
     # الكيبورد بلا تبدل — نفس أزرار الرحلة في التحريرين (D-1)
@@ -391,7 +406,7 @@ async def test_g3_third_attempt_closes_card_with_support(monkeypatch):
     assert msg.answer.await_args_list == []      # صفر رسائل (O-5)
     edits = bot.edit_message_text.await_args_list
     assert edits
-    final_text = edits[-1].args[2]
+    final_text = edits[-1].kwargs["text"]
     assert "أُغلق" in final_text and "الدعم" in final_text
     assert "أرسل «رقم العملية»" not in final_text   # التذكير مُسقط
     kb = edits[-1].kwargs["reply_markup"]
@@ -417,8 +432,8 @@ async def test_g3_invalid_format_is_card_status_not_message(monkeypatch):
     assert msg.answer.await_args_list == []
     edits = bot.edit_message_text.await_args_list
     assert len(edits) == 1                       # لا «جارٍ التحقق» أصلاً
-    assert "غير صالح" in edits[0].args[2]
-    assert "إيداع #77" in edits[0].args[2]       # الهوية من خطوة المبلغ
+    assert "غير صالح" in edits[0].kwargs["text"]
+    assert "إيداع #77" in edits[0].kwargs["text"]       # الهوية من خطوة المبلغ
 
 
 async def test_g3_double_send_status_in_card(monkeypatch):
@@ -440,7 +455,7 @@ async def test_g3_double_send_status_in_card(monkeypatch):
                     "journey_card_chat_id": 555, "journey_card_msg_id": 999})
     await da.tsa_auto_tx_step(msg, st, make_customer(), bot=bot)
     assert msg.answer.await_args_list == []
-    text = bot.edit_message_text.await_args_list[-1].args[2]
+    text = bot.edit_message_text.await_args_list[-1].kwargs["text"]
     assert "تم استلام رقم العملية بالفعل" in text
     assert "إيداع #77" in text
 
@@ -467,7 +482,7 @@ async def test_g3_admin_queue_branches_settle_card_once(monkeypatch):
         assert msg.answer.await_args_list == [], f"{outcome}: رسالة جديدة ظهرت"
         edits = bot.edit_message_text.await_args_list
         assert edits, f"{outcome}: البطاقة لم تُحرَّر"
-        final_text = edits[-1].args[2]
+        final_text = edits[-1].kwargs["text"]
         assert marker in final_text, f"{outcome}: نص الحالة المطلوب غائب"
         assert "أرسل «رقم العملية»" not in final_text, (
             f"{outcome}: التذكير بقي — البطاقة الختامية تقفل الرحلة")

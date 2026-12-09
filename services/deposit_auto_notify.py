@@ -141,9 +141,14 @@ queue_manual_fallback = notify_auto_failed
 
 def _claimed_note_of(deposit, claimed_cents, final_cents) -> str:
     """[V19/PHASE_2/D-5] سطر الادعاء بعملته الحقيقية — الأدمن يرى «ادّعى
-    50,000 ل.س (≈ 4.00$)» لا دولاراً صامتاً (كان "ادّعى 4.00$" مقنّعاً)."""
+    50,000 ل.س (≈ 4.00$)» لا دولاراً صامتاً (كان "ادّعى 4.00$" مقنّعاً).
+
+    [V21-NOVA-PARITY] رحلة بلا ادعاء (افتتاحية نوفا — amount_cents=0):
+    صفر ادعاء = لا سطر ادعاء أصلاً («ادّعى 0.00$» هراء بصري) — نفس عقد
+    _amount_status_vs_claim (claimed ≤ 0 → clean)."""
     try:
-        if claimed_cents is None or int(claimed_cents) == int(final_cents or 0):
+        if (claimed_cents is None or int(claimed_cents) <= 0
+                or int(claimed_cents) == int(final_cents or 0)):
             return ""
         raw = str(getattr(deposit, "raw_amount_text", None) or "").strip()
         cur = str(getattr(deposit, "currency", None) or "").strip().upper()
@@ -217,11 +222,20 @@ async def _send_channel_verified_line(deposit, tx, final_cents: int,
     except Exception as exc:
         logger.error("TSA: فشل إرسال سطر القناة للتحقق الناجح: %s", exc)
 
-async def _after_commit(deposit, tx_id: str, result: AutoVerifyResult, bot) -> None:
-    """[ج-7] بعد commit الناجح حصراً: إشعار تغير الرصيد + سطر LOG_CHANNEL
+async def _after_commit(deposit, tx_id: str, result: AutoVerifyResult,
+                         bot, system: bool = False) -> None:
+    """[ج-7] بعد commit الناجح حصراً: سطر LOG_CHANNEL
     (tsaadm_channel_verified_line) + عمولة الإحالة (نفس نداء المسار اليدوي —
     idempotent بـ deposit_id). إشعار نجاح المستخدم التفصيلي (tsa_dep_success
-    مع الفرق mismatch) مسؤولية المعالج (deposit_auto.py)."""
+    مع الفرق mismatch) مسؤولية المعالج (deposit_auto.py).
+
+    [V21.3-F3 — بلاغ الميدان «البوت يصبح عشوائي ويرسل العديد من
+    الأزرار/الرسائل»] إشعار «تحديث الرصيد» المنفصل يُرسل الآن **في مسار
+    المصالحة حصراً** (``system=True`` — هناك لا إيصال يصل الزبون فالإشعار
+    هو إخطاره الوحيد). المسار الحي (``system=False``) يكتفي بإيصال
+    المعالج الموحّد الذي يحمل الرصيد الحي بعد القيد أصلاً (D-9: قراءة
+    واحدة) — كان الزبون يتلقى رسالتين متتاليتين بنفس الأرقام (تحديث
+    الرصيد + إيصال) فوق بطاقة ثالثة عالقة."""
     if bot is None:
         return
     from services.notification_service import notification_service
@@ -229,13 +243,16 @@ async def _after_commit(deposit, tx_id: str, result: AutoVerifyResult, bot) -> N
         await _send_channel_verified_line_only(deposit, result, tx_id, bot)
     except Exception as exc:
         logger.warning("TSA: فشل سطر القناة بعد الائتمان (fail-open): %s", exc)
-    try:
-        await notification_service.notify_balance_change(
-            bot, deposit.user_id, result.final_cents,
-            reason=get_text("wallet_deposit_reason", "ar", deposit_id=deposit.id),
-            user_lang="ar")
-    except Exception as exc:
-        logger.warning("TSA: فشل إشعار تغير الرصيد (fail-open): %s", exc)
+    if system:
+        # المصالحة/إعادة التحقق النظامية: لا معالج حياً سيعرض إيصالاً —
+        # «تحديث الرصيد» هو إخطار الزبون الوحيد هنا (كما كان دائماً).
+        try:
+            await notification_service.notify_balance_change(
+                bot, deposit.user_id, result.final_cents,
+                reason=get_text("wallet_deposit_reason", "ar", deposit_id=deposit.id),
+                user_lang="ar")
+        except Exception as exc:
+            logger.warning("TSA: فشل إشعار تغير الرصيد (fail-open): %s", exc)
     try:
         from services.referral_service import referral_service
         await referral_service.distribute_commission_on_deposit(

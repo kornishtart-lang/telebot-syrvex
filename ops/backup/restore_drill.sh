@@ -236,7 +236,7 @@ FAILURE_REASON=""
 # The 14 live ORM tables (migrate_schema.EXPECTED_TABLES — Phase B frozen set).
 DRILL_TABLES="users categories products coupons orders financial_logs audit_logs cart_items settings pending_deposits payment_methods inventory_items referrals referral_commissions"
 # Core settings keys that must survive any restore (config/settings.py DEFAULT_SETTINGS subset).
-DRILL_SETTINGS_KEYS="'dollar_rate','emergency_stop','store_mode','min_deposit'"
+DRILL_SETTINGS_KEYS="dollar_rate emergency_stop store_mode min_deposit"
 
 # ── telegram notify (path-style call — token in URL, no Authorization header) ─
 send_drill_notice() {
@@ -508,7 +508,7 @@ fi
 # SETTINGS-KEYS CHECK — core keys must exist in the restored copy
 # ═════════════════════════════════════════════════════════════════════════════
 SETTINGS_FOUND="$(psql -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" -d "$DRILL_DB" -t -A -c \
-    "SELECT count(*) FROM settings WHERE key IN (${DRILL_SETTINGS_KEYS})" 2>/dev/null || echo "0")"
+    "SELECT count(*) FROM settings WHERE key IN ('${DRILL_SETTINGS_KEYS//,/','}')" 2>/dev/null || echo "0")"
 if [[ "$SETTINGS_FOUND" -ge 4 ]]; then
     SETTINGS_OK=true
     log "✅ [drill] settings keys present (${SETTINGS_FOUND}/4 core keys)."

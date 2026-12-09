@@ -230,10 +230,14 @@ async def say(rig, text: str, update_id: int) -> None:
 
 
 async def _enter_tx_step(rig) -> None:
-    """دخول رحلة سيريتيل التلقائية حتى خطوة رقم العملية (S-4)."""
+    """دخول رحلة سيريتيل التلقائية حتى خطوة رقم العملية (S-4).
+
+    [V21-NOVA — تحديث بإسناد قرار المالك 2026-12-09]: لا خطوة مبلغ
+    لسيريتيل — دخول الرحلة بضغط زر «✅ تحقق من الدفعة» (نقطة التحول
+    بنمط نوفا) — لا إدخال مبلغ نصي."""
     await press(rig, "wallet:deposit", 1)
     await press(rig, "dep_method:2", 2)
-    await say(rig, "125000", 3)   # 125,000 ل.س = 10$ (فوق أي حد أدني)
+    await press(rig, "tsa_verify_payment", 3)   # [V21-NOVA] زر التحقق
 
 
 # ── E: مخرج طوارئ FSM (بلاغ المالك ×2 بلقطات شاشة) ─────────────────────────
@@ -292,21 +296,20 @@ async def test_m1_default_auto_min_is_10_cents():
 
 
 async def test_m2_syp_below_auto_min_rejected_low_amount_passes(rig):
+    """[V21-NOVA — تحديث التوقع بإسناد قرار المالك 2026-12-09، لا تمرير
+    فشل]: لا رفض عند الإدخال بعد اليوم — لا خطوة مبلغ لسيريتيل أصلاً؛
+    الوعد يظهر على بطاقة الافتتاح نفسها (نمط نوفا): الحد الأدنى بالدولار
+    + مكافئه بالليرة بعملة الزبون. الرفع الفعلي تحت الحد انتقل للمحرك
+    (UNDERPAID_MIN → طابور قرار إدارة) — يحرسه عقد V20/G-4 في محلّه
+    (tests/tsa/test_v20_clean_journey.py::test_g4_*)."""
     await press(rig, "wallet:deposit", 1)
     await press(rig, "dep_method:2", 2)
-    rig.bot.calls.clear()   # نصوص الشرح تذكر رقم العملية — نقيس رد المبلغ فقط
-    # 1000 ل.س = 0.08$ — تحت الحد التلقائي (0.10$) وليس تحت اليدوي ($1)
-    await say(rig, "1000", 3)
     texts = rig.bot.texts()
-    assert any("الحد الأدنى" in t for t in texts), (
-        f"0.08$ قُبلت تحت الحد التلقائي: {texts}")
-    assert not any("أرسل الآن" in t for t in texts), "الرحلة تقدمت خطوة"
-    # 1250 ل.س = 0.10$ بالضبط — تُقبل رغم min_deposit=$1 (الانفصال المطلوب)
-    rig.bot.calls.clear()
-    await say(rig, "1250", 4)
-    texts = rig.bot.texts()
-    assert any("رقم العمل" in t for t in texts), (
-        f"0.10$ رُفضت (الحد اليدوي طُبق على التلقائي!): {texts}")
+    # 0.10$ × 12500 ل.س/$ = 1,250.00 ل.س — الحد الأدنى بعملة الزبون
+    assert any("الحد الأدنى للإرسال" in t and "1,250.00 ل.س" in t for t in texts), (
+        f"الحد الأدنى بعملة الزبون غائب عن بطاقة نوفا: {texts}")
+    assert any("1 دولار = 12,500 ليرة سورية" in t for t in texts), (
+        f"سطر السعر بعملة الزبون غائب: {texts}")
 
 
 async def test_m3_admin_min_auto_screen_and_save(rig):

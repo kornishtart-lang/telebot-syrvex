@@ -42,6 +42,13 @@ async def _make_user(uid: int) -> User:
 
 def _sham_ok_handler():
     from tests.tsa.conftest import make_client
+    from datetime import datetime, timedelta, timezone
+
+    # [V21.2 — إصلاح تعفُّن تاريخي] كان التاريخ ثابتاً (2026-12-08 10:00)
+    # فيخرج من نافذة الحداثة (24س) بعد يوم من كتابته فتسقط الحراس بـ
+    # OLD_TX بلا أي تغيير في الكود. الآن: طابع حديث ديناميكي (قبل دقيقتين).
+    _tx_dt = (datetime.now(timezone.utc) - timedelta(minutes=2)
+              ).strftime("%Y-%m-%d %H:%M:%S")
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={
@@ -49,7 +56,7 @@ def _sham_ok_handler():
             "data": {"found": True, "transaction": {
                 "tran_id": "F3", "from_name": "s", "to_name": "m",
                 "currency": "SYP", "amount": "8500",
-                "datetime": "2026-12-08 10:00:00", "account": "a",
+                "datetime": _tx_dt, "account": "a",
                 "note": ""}}})
     return make_client(handler)
 

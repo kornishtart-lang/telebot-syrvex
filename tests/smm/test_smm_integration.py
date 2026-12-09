@@ -411,8 +411,22 @@ class TestSmmLocaleKeys:
         # → 1573 ثم -3 يتيمة حُذفت مع مسار اختيار النوع (adm_paym_add_success
         # · tsaadm_method_add_notready · tsaadm_method_add_ready — P6/D-8)
         # → 1570. سند الإسناد: V20-P2/P5/P6.
-        assert len(ar) == 1570 == len(en), \
-            f"parity must be 1570=1570 after V20 (got {len(ar)}={len(en)})"
+        # [V21-NOVA-PARITY — تحديث العدّاد بإسناد قرار المالك 2026-12-09
+        # («هكذا يجب أن يكون عنا السيريتيل كاش» بلقطة بوت نوفا المنافس):
+        # +4 مفاتيح نوفا (btn_tsa_verify_payment · btn_back_main_menu ·
+        # tsa_dep_amount_auto · tsa_verify_toast) ثم -2 حُذفا مع مسار
+        # القوائم (tsa_menu_transfer · tsa_menu_to_card) → 1572.
+        # [V21.1/FIX-T3] +apa_provider_btn_named (أزرار القدرات باسم
+        # قدرتها — بلاغ «إعداد المزوّد 3 مرات») → 1573.
+        # [V21.2/HOTFIX — تحديث العدّاد بإسناد بلاغ الميدان ×4 (رحلة
+        # الطريقة اليدوية)]: +3 (apm_fsm_cancelled · adm_paym_name_too_long
+        # · adm_paym_details_too_long) ثم -1 يتيمة حُذفت مع خطوة تفاصيل
+        # الأب المظلِّلة (adm_paym_details_prompt — مسارها انتهت) → 1575.
+        # [V21.3 — بلاغ الميدان 2026-12-09 «الأرقام المتعددة عند المزود»]:
+        # +1 (tsa_dep_intro_syriatel_multi — افتتاحية كتلة الأكواد؛ نص
+        # tsa_dep_cards_note حُدِّث لعهد «أي كود») → 1576.
+        assert len(ar) == 1576 == len(en), \
+            f"parity must be 1576=1576 after V21.3 (got {len(ar)}={len(en)})"
 
     def test_literal_values_spot_check(self):
         """عينة القيم الحرفية الملزمة — [HOTFIX-3] سعر النتيجة صار سعر البيع

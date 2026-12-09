@@ -99,8 +99,8 @@ def _settings_str(name: str, env_var: str, default: str = "") -> str:
         from config import settings as _settings
 
         value = getattr(_settings, name, default)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if isinstance(value, str) and value:
+            return value
     except Exception:  # pragma: no cover
         pass
     import os

@@ -30,7 +30,13 @@ from tests.tsa.test_v8_journey_fix import (
 # ── 1: سيريتيل — الشاشة تطلب ل.س وتثبّت عملة الرحلة ──────────────────────
 
 async def test_v13_1_syriatel_intro_asks_syp_and_sets_currency(monkeypatch):
-    """شاشة سيريتيل: المبلغ يُطلب بالليرة السورية (لا دولار) + tsa_currency=SYP."""
+    """[V13] شاشة سيريتيل: العملة معلنة بعملة الزبون (ل.س) + tsa_currency=SYP.
+
+    [V21-NOVA — تحديث التوقع بإسناد قرار المالك 2026-12-09 («هكذا يجب أن
+    يكون عنا السيريتيل كاش» بلقطة بوت نوفا المنافس)، لا تمرير فشل]: لا
+    طلب مبلغ نصي بعد اليوم — العملة تُعلن بسطر السعر («1 دولار = X ليرة
+    سورية») وسطر الحد الأدنى بالليرة، وتبقى tsa_currency=SYP (محفظة
+    سيريتيل ل.س حصراً — عقد V13 نفسه) والحالة تقفز لخطوة الرقم."""
     from modules.wallet.handlers import deposit_auto
     from modules.wallet.handlers.states import DepositState
     await set_kv(monkeypatch, {
@@ -46,19 +52,16 @@ async def test_v13_1_syriatel_intro_asks_syp_and_sets_currency(monkeypatch):
     await deposit_auto.show_auto_intro(
         "tsa_syriatel", Method(), cb, st, make_customer())
     text = cb.message.edit_text.await_args.args[0]
-    # [V19/PHASE_5/D-10 — تحديث التوقع بإسناد O-1، لا تمرير فشل] صياغة
-    # الطلب صارت «أرسل الآن المبلغ الذي ستُحوّله» (قالب الخطة البند أ —
-    # موجز ≤6 أسطر) والمثال الديناميكي بالليرة هو ما يعلن العملة + سطر
-    # السعر «12,500 ل.س لكل 1$» فوقه — الطلب ما زال بالليرة لا بالدولار.
-    assert "المبلغ الذي ستُحوّله" in text
-    assert "ل.س" in text and "لكل 1$" in text    # العملة معلنة صراحة
-    # [V18.1/A-6 — تحديث التوقع بقرار F-O3] المثال ديناميكي من السعر
-    # الحالي (5$×12500=62500 → 63,000) — لا أرقام صلبة قابلة للتقادم
-    assert "مثال: <code>63,000" in text
+    # العملة معلنة بسطر السعر وبسطر الحد الأدنى (نمط نوفا)
+    assert "1 دولار = 12,500 ليرة سورية" in text
+    assert "الحد الأدنى للإرسال: 0.10 دولار = 1,250.00 ل.س" in text
+    assert "تحقق من الدفعة" in text                 # توجيه زر نوفا
     assert "00293687" in text                    # الكود يظهر (خصوصية V8)
     assert "0992601782" not in text              # الرقم محجوب دوماً
-    assert st.data["tsa_currency"] == "SYP"      # العملة مثبتة في الرحلة
-    assert st.states == [DepositState.waiting_for_amount]
+    assert st.data["tsa_currency"] == "SYP"     # العملة مثبتة في الرحلة
+    assert st.data["fx_rate_pinned"] == "12500" # السعر المثبّت (V21)
+    # [V21-NOVA] لا خطوة مبلغ — القفز لخطوة الرقم مباشرة
+    assert st.states == [DepositState.waiting_for_tx_id]
 
 
 # ── 2: مبلغ ل.س → تحويل داخلي + صدى بالمكافئ + صف PENDING بعملته ────────

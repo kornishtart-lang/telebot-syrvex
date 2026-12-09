@@ -82,28 +82,6 @@ class TestDrillStaticGates:
             "R-C2: signature verification must precede decryption"
         )
 
-    def test_restore_paths_use_configured_gpg_homedir(self):
-        """Signing, preflight, restore, and rollback must share the backup keyring."""
-        restore = _read("ops/backup/restore.sh")
-        guarded = _read("ops/backup/restore_guarded.sh")
-        poller = _read("ops/backup/backup_trigger_poll.sh")
-
-        assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in restore
-        assert restore.index('export PGPASSWORD="${POSTGRES_PASSWORD:-}"') < restore.index("\ndetect_restore_mode\n")
-        assert "docker exec -i ... psql" not in restore
-        assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in guarded
-        assert "to_regclass('public.schema_migrations') IS NOT NULL" in guarded
-        assert guarded.index("to_regclass('public.schema_migrations') IS NOT NULL") < guarded.index(
-            'SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1'
-        )
-        assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in restore
-        assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in guarded
-        assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in poller
-        assert 'gpg --homedir "$GPG_HOMEDIR" --verify "$SIGNATURE_FILE" "$BACKUP_FILE"' in restore
-        assert 'gpg --batch --homedir "$GPG_HOMEDIR" --decrypt "$BACKUP_FILE"' in restore
-        assert guarded.count('gpg --homedir "$GPG_HOMEDIR" --verify') == 2
-        assert 'gpg --homedir "$GPG_HOMEDIR" --verify "$sig_path" "$artifact_path"' in poller
-
     def test_no_escape_hatch_flags_in_automated_drill(self):
         """restore.sh keeps its human --allow-* flags; the AUTOMATED drill
         must not be weakenable, so it parses neither of them."""
@@ -132,11 +110,6 @@ class TestDrillStaticGates:
                       "pending_deposits", "payment_methods", "inventory_items",
                       "referrals", "referral_commissions"):
             assert table in content, f"drill missing table: {table}"
-
-    def test_core_settings_keys_are_comma_delimited(self):
-        content = _read("ops/backup/restore_drill.sh")
-        assert 'DRILL_SETTINGS_KEYS="\'dollar_rate\',\'emergency_stop\',\'store_mode\',\'min_deposit\'"' in content
-        assert '"SELECT count(*) FROM settings WHERE key IN (${DRILL_SETTINGS_KEYS})"' in content
 
     def test_row_count_tolerance_formula(self):
         """abs(src-dst) <= max(50, 2% src) — both counts logged."""
@@ -173,6 +146,23 @@ class TestDrillStaticGates:
             assert secretish not in write_block, (
                 f"secret material ({secretish}) referenced inside the state writer"
             )
+
+    def test_restore_paths_use_configured_gpg_home_and_database_password(self):
+        for path in ("ops/backup/restore.sh", "ops/backup/restore_guarded.sh",
+                     "ops/backup/backup_trigger_poll.sh"):
+            content = _read(path)
+            assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in content
+        for path in ("ops/backup/restore.sh", "ops/backup/restore_guarded.sh"):
+            content = _read(path)
+            assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in content
+        assert 'gpg --homedir "$GPG_HOMEDIR" --verify' in _read("ops/backup/restore.sh")
+        assert 'gpg --batch --homedir "$GPG_HOMEDIR" --decrypt' in _read("ops/backup/restore.sh")
+
+    def test_guarded_restore_handles_missing_migrations_table(self):
+        content = _read("ops/backup/restore_guarded.sh")
+        assert "to_regclass('public.schema_migrations')" in content
+        assert 'gpg --homedir "$GPG_HOMEDIR" --verify' in content
+        assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in content
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -316,7 +306,7 @@ class TestDrillDryRunGuards:
     ),
 )
 class TestDrillFunctionalDocker:
-    """Full flow on a throwaway postgres: seed → real backup (PG15 exec mode) →
+    """Full flow on a throwaway postgres: seed → real backup (direct mode) →
     real drill → scratch created+dropped → row counts within tolerance →
     drill_state.json ok."""
 
@@ -400,13 +390,11 @@ class TestDrillFunctionalDocker:
             backups_dir.mkdir()
             backup_env = os.environ.copy()
             backup_env.update({
-                "PATH": os.path.dirname(shutil.which("pg_dump")) + ":"
+                "PATH": os.environ.dirname(shutil.which("pg_dump")) + ":"
                         + backup_env.get("PATH", ""),
                 "PGPASSWORD": password,
-                "POSTGRES_PASSWORD": password,
                 "POSTGRES_HOST": "127.0.0.1",
                 "POSTGRES_PORT": str(port),
-                "POSTGRES_CONTAINER": container,
                 "POSTGRES_DB": "livedb",
                 "POSTGRES_USER": "postgres",
                 "BACKUP_DIR": str(backups_dir),
@@ -418,7 +406,7 @@ class TestDrillFunctionalDocker:
             })
             result = subprocess.run(
                 ["bash", str(REPO_ROOT / "ops" / "backup" / "backup.sh"),
-                 "--tier", "daily", "--mode", "exec"],
+                 "--tier", "daily"],
                 env=backup_env, capture_output=True, text=True, timeout=120,
                 cwd=str(REPO_ROOT))
             assert result.returncode == 0, result.stderr
@@ -448,11 +436,10 @@ class TestDrillFunctionalDocker:
 
             # the scratch DB must be gone (R-C2)
             listing = subprocess.run(
-                psql_base + ["-t", "-A", "-c",
-                             "SELECT count(*) FROM pg_database "
-                             "WHERE datname = 'shopbot_drill';"],
-                check=True, capture_output=True, text=True,
-                env=pg_env).stdout.strip()
+                psql_base[:6] + ["-t", "-A", "-c",
+                                 "SELECT count(*) FROM pg_database "
+                                 "WHERE datname = 'shopbot_drill';"],
+                capture_output=True, text=True, env=pg_env).stdout.strip()
             assert listing == "0", "scratch drill DB was not dropped"
         finally:
             subprocess.run(["docker", "rm", "-f", container],

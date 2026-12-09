@@ -961,7 +961,7 @@ class TestS4CartQuantityVersusStock:
     async def test_add_to_cart_rejects_quantity_above_stock(
             self, buyer, any_product):
         """بوابة الإضافة: الموجود بالسلة + المطلوب لا يتجاوز المخزون —
-        والمخزون غير المحدود (-1) لا يقيد."""
+        والمخزون غير المحدود (‎-1) لا يقيد."""
         from services.cart_service import cart_service
 
         uid = await buyer(telegram_id=939)
@@ -977,7 +977,7 @@ class TestS4CartQuantityVersusStock:
         pid_unlimited = await any_product(stock_quantity=-1)
         assert await cart_service.add_product_to_cart(
             uid, pid_unlimited, 50) is True, (
-            "المخزون غير المحدود (-1) قيَّد الإضافة خطأً")
+            "المخزون غير المحدود (‎-1) قيَّد الإضافة خطأً")
 
     async def test_mid_loop_stock_exhaustion_rolls_back(
             self, buyer, any_product, monkeypatch):

@@ -138,7 +138,11 @@ async def tsa_auto_tx_step(message: Message, state: FSMContext, user, bot: Bot):
             method_name=str(data.get("method_name") or ""),
             currency=_claim_currency(data),
             raw_amount_text=_claim_raw_text(data, amount_usd),
-            provider_gsm=str(data.get("tsa_gsm") or "") or None)  # [TH-4] حساب التناوب على الصف
+            provider_gsm=str(data.get("tsa_gsm") or "") or None,  # [TH-4] حساب التناوب على الصف
+            # [V21-NOVA] السعر المثبّت لحظة العرض يُمرّر عند إنشاء الصف
+            # (رحلة بلا خطوة مبلغ — ائتمان بسعر البطاقة المعروضة داخل
+            # نافذة ساعتين، عقد V19/D-4 نفسه؛ بلا قيمة = لا تغيير).
+            fx_rate_pinned=str(data.get("fx_rate_pinned") or "") or None)
         attempt = int(data.get("tsa_nf_attempt") or 0) + 1
         # [V20-P3/D-1] هوية الصف (#id) تُحدَّث في الرحلة — فرع الصيغ أعلاه
         # يبني البطاقة بالهوية ذاتها التي رآها الزبون في خطوة المبلغ.
@@ -150,13 +154,15 @@ async def tsa_auto_tx_step(message: Message, state: FSMContext, user, bot: Bot):
         await db_manager.mark_deposit_txtry(deposit.id, raw)
 
         # [V19/PHASE_5/D-8] البطاقة ← «جارٍ التحقق…» (تحرير لا رسالة جديدة)
+        # [V21.3-F2] بلا إلحاق سطر «tsa_dep_card_auto_note»: قالب tsa_dep_enter_tx
+        # يحمل السطر ذاته أصلاً («⏱️ الاعتماد التلقائي عادةً خلال أقل من
+        # دقيقة») — الإلحاق كان يضاعفه (شوهد مكرراً حرفياً في لقطة الميدان).
         await journey_card_edit(
             bot, state, message,
             journey_card_text(
                 lang, deposit.id, str(data.get("method_name") or ""),
-                _claim_display(data, amount_usd),
-                status_key="tsa_dep_card_status_verifying")
-            + "\n" + get_text("tsa_dep_card_auto_note", lang),
+                _claim_display(data, amount_usd, lang),
+                status_key="tsa_dep_card_status_verifying"),
             reply_markup=_journey_kb(lang, with_change_amount=True))
 
         result: AutoVerifyResult = await deposit_auto_service.verify_and_credit(

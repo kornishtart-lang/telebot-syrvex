@@ -179,10 +179,14 @@ async def wallet_history_screen(callback: CallbackQuery, callback_data: WalletHi
         page = max(0, int(callback_data.page or 0))
         flt = str(callback_data.flt or "all")
         if not rows:
+            # [V21.1/FIX-T1 — بلاغ ميداني: «تكود» في معاملاتي] العنوان
+            # wh_title وصفوف wh_row_* تحمل <b> — بلا parse_mode تُعرض الوسوم
+            # كنص خام أمام الزبون (بينما my_deposits_screen يمررها). توحيد.
             await callback.message.edit_text(
                 get_text("wh_title", lang, count=PAGE_SIZE) + "\n\n" +
                 get_text("wh_empty", lang),
-                reply_markup=_history_kb(page, pages, flt, lang))
+                reply_markup=_history_kb(page, pages, flt, lang),
+                parse_mode="HTML")
             await callback.answer()
             return
         lines = [_row_line(r, lang) for r in rows]
@@ -190,7 +194,8 @@ async def wallet_history_screen(callback: CallbackQuery, callback_data: WalletHi
                 + "\n".join(lines) + "\n\n"
                 + get_text("wh_page_nav", lang, page=page + 1, pages=pages))
         await callback.message.edit_text(
-            text, reply_markup=_history_kb(page, pages, flt, lang))
+            text, reply_markup=_history_kb(page, pages, flt, lang),
+            parse_mode="HTML")
         await callback.answer()
     except Exception as e:
         logger.error("Error in wallet_history_screen: %s", e)

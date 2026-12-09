@@ -195,6 +195,22 @@ class TsaDepositsRepository:
             await session.execute(stmt)
             await session.commit()
 
+    async def set_deposit_provider_gsm(self, deposit_id: int, gsm: str) -> None:
+        """[V21.3/D-1 — O-1] تسجيل الحساب الذي قبض المال فعلاً على الصف:
+        البحث مروح على كل حسابات سيريتيل المؤهلة (الزبون حوّل لأي كود) —
+        هذا الحقل يخبر الأدمن أيّ رقم من أرقام المتجر قبض الإيداع. أفضل
+        جهد: فشل التسجيل لا يوقف القيد المالي (يستدعيه verify_and_credit
+        داخل try)."""
+        gsm = str(gsm or "").strip()
+        if not gsm:
+            return
+        async with self.db.get_session() as session:
+            stmt = (update(PendingDeposit)
+                    .where(PendingDeposit.id == int(deposit_id))
+                    .values(provider_gsm=gsm))
+            await session.execute(stmt)
+            await session.commit()
+
     async def reject_deposit_system(self, deposit_id: int, reason: str) -> bool:
         """[POLICY:fail-closed] رفض نظامي (انتهاء صلاحية كريبتو D8 / مهمل
         النظافة 48س / استرداد كريبتو) — بلا أدمن، موثَّق كاملاً في AuditLog."""

@@ -127,7 +127,12 @@ async def test_4_sham_happy_path_full_atomic_chain(monkeypatch):
             .where(FinancialLog.user_id == user.telegram_id))).scalars().all())
         assert any(f.type == "DEPOSIT_APPROVED" and f.amount == 68
                    for f in flog)
-    assert bot.sent, "سطر القناة بعد القيد (13-1/33)"
+    # [V21.3-F3 — تحديث التوقع بإسناد قرار المالك 2026-12-09 («البوت يصبح
+    # عشوائي وترسل العديد من الأزرار»)] المسار الحي لم يعد يرسل إشعار
+    # «تحديث الرصيد» منفصلاً بعد القيد — إيصال المعالج الموحّد (يحمل
+    # الرصيد الحي — D-9) هو إخطار الزبون الوحيد. سطر القناة (13-1/33)
+    # يذهب لـ LOG_CHANNEL (غير مضبوط في الاختبار → يُتخطى بصمت كما كان).
+    assert bot.sent == [], "لا رسالة منفصلة للزبون بعد القيد في المسار الحي"
 
 
 async def test_5_syriatel_happy_path(monkeypatch):

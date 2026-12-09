@@ -1,16 +1,16 @@
-aiogram>=3.34.0,<4.0.0
+aiogram>=3.4.1,<3.8.0
 sqlalchemy==2.0.25
 asyncpg==0.29.0
 aiosqlite==0.19.0
 redis==5.0.1
 # [MED-2 FIX] aioredis محذوف — تم دمجها في redis>=4.x كـ redis.asyncio
-python-dotenv>=1.2.4,<2.0.0
-pytest>=9.2.0,<10.0.0
-pytest-asyncio>=1.5.0,<2.0.0
+python-dotenv==1.0.1
+pytest==8.0.0
+pytest-asyncio==0.23.5
 # [PHASE-0] Coverage tracking for refactor safety net (refactor/v1 branch)
-pytest-cov>=7.1.0,<8.0.0
+pytest-cov>=4.1.0,<5.0.0
 structlog==24.1.0
-pydantic>=2.8.0,<2.15.0
+pydantic>=2.4.1,<2.6.0
 pydantic-settings==2.1.0
 # [VULN-5.9] CVE-2024-35195 fixed in 0.27.0
 httpx>=0.27.0,<1.0.0
@@ -23,10 +23,11 @@ apscheduler==3.10.4
 Babel==2.14.0
 aiofiles==23.2.1
 aiocache==0.12.2
-ujson>=5.13.0,<6.0.0
+ujson==5.9.0
 # [FIX: INFRA-01, MON-02] Health server HTTP حقيقي
-# Keep aiohttp aligned with the current aiogram 3.x range and fixed security releases.
-aiohttp>=3.14.5,<3.15.0
+# [PHASE-1 BASELINE] aiohttp~=3.9.0 (instead of >=3.10.0) — aiogram<3.8.0 requires aiohttp~=3.9.0
+# تم تخفيض الإصدار فقط (لا رفع) لإزالة تعارض resolution-impossible مع aiogram 3.4.1–3.7.0
+aiohttp~=3.9.0
 # [FIX: MON-01] تتبع الأخطاء في الإنتاج تلقائياً
 # [VULN-5.9] CVE-2025-28587 fixed in 2.8.0+
 sentry-sdk[aiohttp]>=2.8.0,<3.0.0
@@ -38,7 +39,7 @@ prometheus-client==0.20.0
 psutil>=5.9.0
 # [FIX: SEC-02] Fernet encryption for API keys at-rest (utils/security.py)
 # [VULN-5.9] 2 critical CVEs fixed in 43.0.0+
-cryptography>=50.0.0,<52.0.0
+cryptography>=43.0.0,<45.0.0
 # [VULN-5.3] Robust ISO 8601 datetime parsing for provider expires_at
 python-dateutil>=2.8.2,<3.0.0
 # dev toolchain pinned in requirements-dev.txt — see PLAN_V2.1 Phase 10.5

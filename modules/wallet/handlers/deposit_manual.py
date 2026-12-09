@@ -74,7 +74,7 @@ async def deposit_step3(message: Message, state: FSMContext, user):
         amount_usd = Decimal(amount_str)
 
         # [P3-V2 / F6 / M-04] NaN وInfinity يجتازان كل المقارنات
-        # (NaN<=0 وNaN<min وNaN>max كلها False — فخ V2 رقم 10) ← فحص
+        # (‎NaN<=0 وNaN<min وNaN>max كلها False — فخ V2 رقم 10) ← فحص
         # صريح قبل أي مقارنة.
         if amount_usd.is_nan() or amount_usd.is_infinite():
             await message.answer(get_text('wallet_invalid_amount', lang))

@@ -62,7 +62,6 @@ if [[ -f "$ENV_FILE" ]]; then
         [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "$key=$value"
     done < "$ENV_FILE"
 fi
-
 GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"
 
 TRIGGER_DIR="${TRIGGER_DIR:-/backup_cmds}"
@@ -162,7 +161,7 @@ handle_restore_cmd() {
     payload="$(cat "$RESTORE_CMD_FILE" 2>/dev/null || true)"
     admin_id="$(printf '%s' "$payload" | grep -o '"admin_id"[[:space:]]*:[[:space:]]*[0-9]\{1,15\}' | grep -o '[0-9]\{1,15\}$' || true)"
     artifact="$(printf '%s' "$payload" | grep -o '"artifact"[[:space:]]*:[[:space:]]*"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' || true)"
-    code="$(printf '%s' "$payload" | grep -o '"code"[[:space:]]*:[[:space:]]*"[0-9]\{8\}"' | grep -o '[0-9]\{8\}' || true)"
+    code="$(printf '%s' "$payload" | grep -o '"code"[[:space:]]*:[[:space:]]*"[0-9]\{8\}"' | grep -o '[0-9]\{8\}$' || true)"
 
     # Validate against closed whitelists; anything unexpected → safe abort.
     local bad=""

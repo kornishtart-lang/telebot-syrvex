@@ -178,7 +178,7 @@ async def admin_product_add_stock(message: Message, state: FSMContext, user: Use
     try:
         lang = get_user_language(user)
         stock = int(message.text.strip())
-        # [P3-V2 / AD-8 / AD-08] المخزون السالب (غير -1 غير المحدود) كان
+        # [P3-V2 / AD-8 / AD-08] المخزون السالب (غير ‎-1 غير المحدود) كان
         # مقبولاً في الإضافة ومرفوضاً في التعديل — نفس قاعدة التعديل.
         if stock < -1:
             return await message.answer(

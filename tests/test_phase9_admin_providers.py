@@ -542,7 +542,7 @@ async def test_sync_view_and_now(monkeypatch):
     (§4.9) ويسجّل AuditLog ويحدّث آخر مزامنة.
 
     [PHASE_11/MP3 — تحديث معلم موثق] الزر يمرر مزوده صراحة
-    (get_provider(provider_id) — تمهيد MP5) بدل الاعتماد على حل المزود
+    (‎get_provider(provider_id) — تمهيد MP5) بدل الاعتماد على حل المزود
     الافتراضي داخل الدالة: نفس الدالة المثبتة ونفس المثيل لمزود aluu.
     """
     cb = FakeCallback()

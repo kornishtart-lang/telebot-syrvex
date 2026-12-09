@@ -82,8 +82,11 @@ class FakeState:
 # ── 1: اختيار حساب سيريتيل للتناوب (خصوصية + توزيع) ────────────────────────
 
 async def test_v8_1_pick_syriatel_account_rotation(monkeypatch):
-    """الرئيسي + الإضافية في التناوب؛ حساب بلا كود يُستبعد (لا كشف رقم)."""
-    from services import deposit_auto_service as das
+    """الرئيسي + الإضافية في التناوب؛ حساب بلا كود يُستبعد (لا كشف رقم).
+
+    [V21.3 — التناوب تقاعد من الاستهلاك (عرض كل الأكواد) لكن الدالة نفسها
+    بقت حية كـ Facade في services/deposit_account_search — الرقعة تتبعها]."""
+    from services import deposit_account_search as dsearch
     await set_kv(monkeypatch, {
         "tsa_syriatel_gsm": "0992601782",
         "tsa_syriatel_cash_code": "00293687",
@@ -92,10 +95,10 @@ async def test_v8_1_pick_syriatel_account_rotation(monkeypatch):
             {"gsm": "0993344556"}])})  # بلا كود → يُستبعد
     seen = set()
     for tick in (0, 1):
-        monkeypatch.setattr(das, "time",
+        monkeypatch.setattr(dsearch, "time",
                             type("T", (), {"time": staticmethod(
                                 lambda t=tick: 1_700_000_000.0 + t * 60)}))
-        gsm, code = await das.pick_syriatel_account()
+        gsm, code = await dsearch.pick_syriatel_account()
         seen.add((gsm, code))
     assert seen == {("0992601782", "00293687"), ("0995556677", "11336699")}
 
@@ -326,7 +329,11 @@ async def test_v8_12_back_to_amount_button_re_renders_intro(monkeypatch):
     text = cb.message.edit_text.await_args.args[0]
     assert "00293687" in text                 # الكود ظهر من جديد
     assert "0992601782" not in text
-    assert st.states == [DepositState.waiting_for_amount]
+    # [V21-NOVA-PARITY — تحديث التوقع بإسناد قرار المالك 2026-12-09
+    # («هكذا يجب أن يكون عنا السيريتيل كاش» بلقطة نوفا)، لا تمرير فشل]:
+    # إعادة العرض لرحلة سيريتيل تفتح على خطوة **رقم العملية** مباشرة —
+    # خطوة المبلغ النصية أُلغيت لسيريتيل (المبلغ من عملية التحويل نفسها).
+    assert st.states == [DepositState.waiting_for_tx_id]
 
 
 # ── 6: المحرك — التحقق على حساب التناوب المختار لا الرئيسي حصراً ──────────

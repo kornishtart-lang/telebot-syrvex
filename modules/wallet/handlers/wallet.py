@@ -204,8 +204,10 @@ async def deposit_step2(callback: CallbackQuery, callback_data: DepositMethodCal
                                 tsa_nf_attempt=0, tsa_gsm=None,
                                 # [V20-P2/D-2] رحلة جديدة = اختيار بطاقة جديد:
                                 # الثنائي المخزَّن يُصفَّر هنا حصراً (لا داخل
-                                # الرحلة — بطاقة مثبتة O-3)
+                                # الرحلة — بطاقة مثبتة O-3) · [V21.3] القائمة
+                                # (tsa_codes) تُصفَّر معه لنفس العقد
                                 tsa_code=None, tsa_cards_note=None,
+                                tsa_codes=None,
                                 # [V20-P3/D-1] هوية صف الرحلة تُصفَّر أيضاً
                                 tsa_deposit_id=None,
                                 tsa_currency=None, amount_syp=None)
@@ -265,9 +267,18 @@ async def render_manual_journey(callback: CallbackQuery, state: FSMContext,
         text = get_text('wallet_manual_notice', lang) + "\n\n" + text
 
     cancel_builder = InlineKeyboardBuilder()
-    cancel_builder.row(InlineKeyboardButton(
-        text=get_text("btn_cancel", lang),
-        callback_data=WalletCallback(action="main").pack()))
+    # [V21.2/FIX-NAV — بلاغ الميدان: «عند اختيار طريقة دفع يدوية لا يوجد
+    # زر رجوع»] شاشة المبلغ كانت تحمل ❌ الإلغاء وحده (وجهة المحفظة)
+    # — لا سبيل للعودة لقائمة الطرق إلا بفتح المحفظة من جديد. زر
+    # «💳 تغيير الطريقة» (wallet:deposit) يعيد قائمة الطرق مباشرة —
+    # نفس عرف خطوة الإيصال (proof_step_kb) فينتج إبحاراً متسقاً.
+    cancel_builder.row(
+        InlineKeyboardButton(
+            text=get_text("btn_dep_change_method", lang),
+            callback_data=WalletCallback(action="deposit").pack()),
+        InlineKeyboardButton(
+            text=get_text("btn_cancel", lang),
+            callback_data=WalletCallback(action="main").pack()))
 
     await callback.message.edit_text(text, reply_markup=cancel_builder.as_markup(), parse_mode="HTML")
     await state.set_state(DepositState.waiting_for_amount)
@@ -289,8 +300,14 @@ async def deposit_back_to_amount(callback: CallbackQuery, state: FSMContext,
             await _deposit_auto.render_auto_intro_again(callback, state, user)
             return
         kb = InlineKeyboardBuilder()
-        kb.row(InlineKeyboardButton(
-            text=get_text("btn_cancel", lang), callback_data="wallet:main"))
+        # [V21.2/FIX-NAV] نفس عرف render_manual_journey: زر تغيير الطريقة
+        # بجانب الإلغاء — لا شاشة مبلغ بلا مخرج لقائمة الطرق.
+        kb.row(
+            InlineKeyboardButton(
+                text=get_text("btn_dep_change_method", lang),
+                callback_data=WalletCallback(action="deposit").pack()),
+            InlineKeyboardButton(
+                text=get_text("btn_cancel", lang), callback_data="wallet:main"))
         await state.set_state(DepositState.waiting_for_amount)
         await callback.message.edit_text(
             get_text("wallet_enter_amount", lang),

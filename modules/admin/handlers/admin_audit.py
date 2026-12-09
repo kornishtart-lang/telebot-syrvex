@@ -5,7 +5,7 @@ modules/admin/handlers/admin_audit.py — سجل العمليات الإداري
 ولا أمر /audit له معالج — كل كتابات AuditLog الجادة كان يستحيل على أي
 أدمن رؤيتها (AD-04: ميزة امتثال ميتة). الآن: زر «📋 سجل العمليات» في
 اللوحة الرئيسية (view_audit_logs) + ترقيم 20/صفحة بنمط adm_ords
-(`adm_audit_p{page}`) + زر الإحصائيات كما كان.
+(‎`adm_audit_p{page}`) + زر الإحصائيات كما كان.
 """
 
 import logging

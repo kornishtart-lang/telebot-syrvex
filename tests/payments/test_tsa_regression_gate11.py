@@ -16,7 +16,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -89,18 +89,22 @@ async def test_g11_1_deposit_journey_texts_window_and_engine(monkeypatch):
     from utils.translations import get_text
 
     # [V19/PHASE_5/D-10 + O-1 — تحديث التوقع بإسناد، لا تمرير فشل]: بلاغ
-    # B-1 أثبت أن «تحويل كاش» و«دفع لحساب» ليسا بندين في تطبيق سيريتيل
-    # كاش أصلاً — استُبدلا بمسار التدفق بمصطلحات التطبيق الحقيقية
-    # ({menu_transfer} ← {menu_to_card} ← الكود) و«كود المتجر».
+    # B-1 → مسار التدفق بمصطلحات التطبيق الحقيقية ({menu_transfer} ←
+    # {menu_to_card} ← الكود) و«كود المتجر».
     # [V20-P2/O-1 · O-2 — تحديث التوقع بإسناد إقفال V-1 (قرار المالك
     # الحرفي 2026-12-09)، لا تمرير فشل]: «تحويل إلى حساب سيريتيل كاش» +
     # تحويل يدوي حصراً + الوجهة «كود المتجر» لا «بطاقة».
+    # [V21-NOVA — تحديث التوقع بإسناد قرار المالك 2026-12-09 («هكذا يجب
+    # أن يكون عنا السيريتيل كاش» بلقطة بوت نوفا المنافس)، لا تمرير فشل]:
+    # البطاقة صارت نمط نوفا — الكود + سطر السعر + سطر الحد الأدنى
+    # (دولار + مكافئ ل.س) + توجيه زر «✅ تحقق من الدفعة»؛ مسار القوائم
+    # (menu_transfer/menu_to_card) حُذف مع المفتاحين نهائياً.
     intro = get_text("tsa_dep_intro_syriatel", "ar", code="00293687",
-                     rate="12500", example="63,000",
-                     menu_transfer="التحويل",
-                     menu_to_card="تحويل إلى حساب سيريتيل كاش")
+                     rate="12500", min_usd="0.10", min_syp="1,250.00")
     assert "00293687" in intro and "كود المتجر" in intro, intro
-    assert "التحويل" in intro and "تحويل إلى حساب سيريتيل كاش" in intro, intro
+    assert "1 دولار = 12500 ليرة سورية" in intro, intro
+    assert "الحد الأدنى للإرسال: 0.10 دولار = 1,250.00 ل.س" in intro, intro
+    assert "تحقق من الدفعة" in intro, intro
     assert "تحويل يدوي حصراً" in intro and "بطاقة" not in intro, intro
     assert "الخطوة" not in intro  # [A-6] الترقيم ملغى كلياً
     sham_intro = get_text("tsa_dep_intro_sham", "ar", account="ACC-1",
@@ -144,13 +148,20 @@ async def test_g11_1_deposit_journey_texts_window_and_engine(monkeypatch):
         user_id=901, provider="tsa_sham", amount_cents=68,
         method_name="شام كاش", currency="SYP", raw_amount_text="8500")
 
+    # [V21.2 — إصلاح تعفُّن تاريخي] كان التاريخ ثابتاً (2026-12-08 10:00)
+    # فيصير «قديماً» بعد يوم من كتابته فتسقط البوابة بـ OLD_TX بلا أي
+    # تغيير في الكود. الآن: طابع زمني ديناميكي حديث (قبل 5 دقائق) —
+    # داخل نافذة الحداثة الافتراضية (24س) أياً كان يوم تشغيل الاختبار.
+    _tx_dt = (datetime.now(timezone.utc) - timedelta(minutes=5)
+              ).strftime("%Y-%m-%d %H:%M:%S")
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={
             "success": True,
             "data": {"found": True, "transaction": {
                 "tran_id": "G11SHAM", "from_name": "s", "to_name": "m",
                 "currency": "SYP", "amount": "8500",
-                "datetime": "2026-12-08 10:00:00", "account": "a",
+                "datetime": _tx_dt, "account": "a",
                 "note": ""}}})
 
     from tests.tsa.conftest import make_client

@@ -473,7 +473,7 @@ async def test_v14_no_waiting_for_proof_after_final_failure(monkeypatch):
     assert msg.answer.await_args_list == [], "رسالة جديدة بعد الإغلاق — O-5 انكسر"
     edits = bot.edit_message_text.await_args_list
     assert edits, "لم يُحرَّر أي بطاقة"
-    final_text = edits[-1].args[2]
+    final_text = edits[-1].kwargs["text"]
     assert "أُغلق" in final_text and "الدعم" in final_text, (
         "تلميح الدعم غائب عن البطاقة الختامية")
     assert "أرسل «رقم العملية»" not in final_text, (

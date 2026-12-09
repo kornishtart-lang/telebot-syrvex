@@ -7,6 +7,19 @@
 
 يستخدم مستودع payment_service القائم حرفياً (add/update/delete/toggle)
 وأزرار ap_edit_/ap_del_ask_ القائمة للتحرير — لا منطق جديد فوق R13.
+
+[V21.2/HOTFIX — بلاغ الميدان ×4]:
+1. **خطوة الإنجليزية كانت تُعيد استخدام حالة التحرير** (waiting_for_edit_details)
+   فيلتقطها معالج التحرير في الراوتر الأب (معالجات الأب تُفحص قبل الأبناء
+   في aiogram) فيصرخ «انتهت صلاحية العملية (فُقدت بياناتها)» على كل إضافة
+   يدوية تُتمّ بالنص — أصبحت حالة مخصصة ``waiting_for_en`` (الحفظ والتخطي
+   يعملان كليهما).
+2. **زر 🔙 رجوع + ❌ إلغاء على كل خطوة** (الاسم/العربية/الإنجليزية) — كانت
+   شاشات بلا أزرار إطلاقاً: أدمن يدخل المطالبة فلا مخرج (بلاغ الميدان
+   «لا يوجد زر رجوع»).
+3. ``ap_add_back`` — رجوع خطوة-خطوة (EN→عربية→اسم→القائمة).
+4. الرسائل غير النصية (ملصق/صورة) لا تقتل الرحلة بعد الآن: توجيه مهذب
+   + الحالة محفوظة (كانت تمسح الرحلة على ملصق).
 """
 from __future__ import annotations
 
@@ -31,6 +44,22 @@ logger = logging.getLogger(__name__)
 
 def _lang_of(user) -> str:
     return get_user_language(user)
+
+
+def _add_step_kb(lang: str, with_skip: bool = False):
+    """[V21.2/FIX-NAV] كيبورد خطوات الإضافة اليدوية: 🔙 رجوع + ❌ إلغاء
+    على كل خطوة (و⏭ تخطي على خطوة الإنجليزية) — لا خطوة بلا مخرج بعد
+    اليوم (بلاغ الميدان: «عند اختيار طريقة دفع يدوية لا يوجد زر رجوع»)."""
+    kb = InlineKeyboardBuilder()
+    if with_skip:
+        kb.row(types.InlineKeyboardButton(
+            text=get_text("apm_skip_en", lang), callback_data="apm_skip_en"))
+    kb.row(
+        types.InlineKeyboardButton(
+            text=get_text("btn_back", lang), callback_data="ap_add_back"),
+        types.InlineKeyboardButton(
+            text=get_text("btn_cancel", lang), callback_data="ap_add_cancel"))
+    return kb
 
 
 async def _display_manual_methods_list(update_obj, user: Any,
@@ -90,29 +119,77 @@ async def manual_add_start(callback: types.CallbackQuery, state: FSMContext, use
             return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
         await state.update_data(ap_mode="manual")
         await state.set_state(PaymentMethodStates.waiting_for_name)
-        await callback.message.edit_text(get_text("apm_add_name_prompt", lang))
+        # [V21.2/FIX-NAV] مطالبة الاسم كانت بلا أزرار — مخرج دائم الآن.
+        await callback.message.edit_text(
+            get_text("apm_add_name_prompt", lang),
+            reply_markup=_add_step_kb(lang).as_markup())
         await callback.answer()
     except Exception as e:
         logger.error(f"Error in manual_add_start: {e}")
         await callback.answer(get_text("err_internal_error", lang), show_alert=True)
 
 
+@router.callback_query(F.data == "ap_add_back")
+async def manual_add_back(callback: types.CallbackQuery, state: FSMContext, user: Any):
+    """[V21.2/FIX-NAV] 🔙 رجوع خطوة-خطوة في الإضافة اليدوية:
+    الإنجليزية → العربية → الاسم → الشاشة المجمّعة (نهاية الرجوع).
+    الأوامر النصية أثناء الخطوات يلتقطها payments_fsm_command_escape
+    (مدخل الطوارئ) — هذا الزر هو الرجوع المنظم نفسه."""
+    lang = _lang_of(user)
+    if not permission_service.has_permission(user.role, "manage_payment_methods"):
+        await state.clear()
+        return await callback.answer(get_text("err_no_permission", lang), show_alert=True)
+    try:
+        current = await state.get_state()
+        if current == PaymentMethodStates.waiting_for_en:
+            await state.set_state(PaymentMethodStates.waiting_for_details)
+            await callback.message.edit_text(
+                get_text("apm_add_ar_prompt", lang),
+                reply_markup=_add_step_kb(lang).as_markup())
+        elif current == PaymentMethodStates.waiting_for_details:
+            await state.set_state(PaymentMethodStates.waiting_for_name)
+            await callback.message.edit_text(
+                get_text("apm_add_name_prompt", lang),
+                reply_markup=_add_step_kb(lang).as_markup())
+        else:
+            # خطوة الاسم = أول الخطوات → الرجوع للشاشة المجمّعة حيث بدأت.
+            from handlers.payments import _display_payment_methods_list
+            await state.clear()
+            await _display_payment_methods_list(callback, user, edit_message=True)
+        await callback.answer()
+    except Exception as e:
+        logger.error(f"Error in manual_add_back: {e}")
+        await callback.answer(get_text("err_internal_error", lang), show_alert=True)
+
+
 @router.message(PaymentMethodStates.waiting_for_name)
 async def manual_add_name(message: types.Message, state: FSMContext, user: Any):
-    """[D-7] خطوة الاسم للمسار اليدوي — نفس عرف المسار القائم (فحص
-    الصلاحية داخل FSM) ثم تعليمات عربية صريحة (لا «تفاصيل الدفع» مبهمة)."""
+    """[D-7] خطوة الاسم للمسار اليدوي — تحقق صارم ثم تعليمات عربية
+    صريحة (لا «تفاصيل الدفع» مبهمة).
+
+    [V21.2] يُستدعى عبر تفويض admin_add_pay_name (كان معالج الأب القديم
+    يبتلع النص بلا تحقق — «/start» أصبح اسم طريقة في الإنتاج)."""
     lang = _lang_of(user)
     try:
         if not permission_service.has_permission(user.role, "manage_payment_methods"):
             await state.clear()
             return await message.answer(get_text("err_no_permission", lang))
-        name = (message.text or "").strip()
+        # [V21.2] رسالة غير نصية (ملصق/صورة/صوت) لا تقتل الرحلة — توجيه
+        # مهذب + الحالة محفوظة (كانت المسافة الفارغة تمسح كل شيء).
+        if not message.text:
+            return await message.answer(
+                get_text("adm_send_text_only", lang),
+                reply_markup=_add_step_kb(lang).as_markup())
+        name = message.text.strip()
         if not name or len(name) > 64:
-            await state.clear()
-            return await message.answer(get_text("err_generic_short", lang))
+            return await message.answer(
+                get_text("adm_paym_name_too_long", lang),
+                reply_markup=_add_step_kb(lang).as_markup())
         await state.update_data(ap_mode="manual", name=name)
         await state.set_state(PaymentMethodStates.waiting_for_details)
-        await message.answer(get_text("apm_add_ar_prompt", lang))
+        await message.answer(
+            get_text("apm_add_ar_prompt", lang),
+            reply_markup=_add_step_kb(lang).as_markup())
     except Exception as e:
         logger.error(f"Error in manual_add_name: {e}")
         await state.clear()
@@ -121,27 +198,33 @@ async def manual_add_name(message: types.Message, state: FSMContext, user: Any):
 
 async def manual_add_details(message: types.Message, state: FSMContext, user: Any) -> None:
     """تعليمات عربية → إنجليزية (مع زر تخطٍّ) — توجيه من payments.py
-    (admin_add_pay_finish) عند ap_mode=manual (استيراد مؤجل — لا دائري)."""
+    (admin_add_pay_finish) عند ap_mode=manual (استيراد مؤجل — لا دائري).
+
+    [V21.2/FIX-EN-STEP] الحالة الآن ``waiting_for_en`` المخصصة لمسار
+    **الإضافة** — كانت waiting_for_edit_details (حالة التحرير) فيبتلع
+    معالج التحرير الأب أي نص هنا ويقتل الرحلة بـ«انتهت صلاحية العملية»
+    (جذر بلاغ الميدان: «يظهر لي هذا عند محاولة إتمام أي طريقة دفع يدوية»)."""
     lang = _lang_of(user)
     try:
         if not permission_service.has_permission(user.role, "manage_payment_methods"):
             await state.clear()
             return await message.answer(get_text("err_no_permission", lang))
-        ar = (message.text or "").strip()
+        if not message.text:
+            return await message.answer(
+                get_text("adm_send_text_only", lang),
+                reply_markup=_add_step_kb(lang).as_markup())
+        ar = message.text.strip()
         if not ar:
-            await state.clear()
-            return await message.answer(get_text("err_generic_short", lang))
+            return await message.answer(
+                get_text("adm_send_text_only", lang),
+                reply_markup=_add_step_kb(lang).as_markup())
         await state.update_data(description_ar=ar[:500])
-        await state.set_state(PaymentMethodStates.waiting_for_edit_details)
+        await state.set_state(PaymentMethodStates.waiting_for_en)
         # [D-7] خطوة الإنجليزية بزر تخطٍّ (لا نص سحري يُكتبه الأدمن)
-        builder = InlineKeyboardBuilder()
-        builder.row(types.InlineKeyboardButton(
-            text=get_text("apm_skip_en", lang), callback_data="apm_skip_en"))
-        builder.row(types.InlineKeyboardButton(
-            text=get_text("btn_cancel", lang), callback_data="ap_add_cancel"))
+        # [V21.2/FIX-NAV] + زرّا 🔙 رجوع و ❌ إلغاء (كانا غائبين).
         await message.answer(
             get_text("apm_add_en_prompt", lang),
-            reply_markup=builder.as_markup())
+            reply_markup=_add_step_kb(lang, with_skip=True).as_markup())
     except Exception as e:
         logger.error(f"Error in manual_add_details: {e}")
         await state.clear()
@@ -172,18 +255,26 @@ async def manual_skip_en(callback: types.CallbackQuery, state: FSMContext, user:
     await callback.answer()
 
 
-@router.message(PaymentMethodStates.waiting_for_edit_details)
+@router.message(PaymentMethodStates.waiting_for_en)
 async def manual_add_en(message: types.Message, state: FSMContext, user: Any):
-    """التعليمات الإنجليزية نصاً — ثم الحفظ المباشر (بلا شاشة كود)."""
+    """التعليمات الإنجليزية نصاً — ثم الحفظ المباشر (بلا شاشة كود).
+
+    [V21.2/FIX-EN-STEP] فلتر الحالة صار ``waiting_for_en`` (المخصصة
+    للإضافة) — لا مساحة لالتهام معالج التحرير بعد الآن."""
     lang = _lang_of(user)
     try:
         if not permission_service.has_permission(user.role, "manage_payment_methods"):
             await state.clear()
             return await message.answer(get_text("err_no_permission", lang))
-        en = (message.text or "").strip()
+        if not message.text:
+            return await message.answer(
+                get_text("adm_send_text_only", lang),
+                reply_markup=_add_step_kb(lang, with_skip=True).as_markup())
+        en = message.text.strip()
         if not en or len(en) > 500:
-            await state.clear()
-            return await message.answer(get_text("err_generic_short", lang))
+            return await message.answer(
+                get_text("adm_paym_details_too_long", lang),
+                reply_markup=_add_step_kb(lang, with_skip=True).as_markup())
         await state.update_data(description_en=en[:500])
         await manual_finish(message, state, user)
     except Exception as e:

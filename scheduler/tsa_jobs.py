@@ -167,8 +167,15 @@ async def reconcile_pending_tsa_deposits(bot: Bot) -> None:
                         from services.payments import get_payment_provider
                         provider_obj = await get_payment_provider()
                     if d.provider.endswith("syriatel"):
-                        tx = await provider_obj.find_syriatel_tx(tx_id, row_gsm or "")
-                        reject = getattr(provider_obj, "last_reject_reason", None)
+                        # [V21.3/D-1] بحث مروح عبر كل الحسابات المؤهلة
+                        # (المفضل من الصف أولاً) — الزبون حوّل لأي كود
+                        # والإيداع يُعثر عليه أياً كان الكود (المقياس نفسه
+                        # الذي يستهلكه المسار الحي — deposit_account_search).
+                        from services.deposit_account_search import (
+                            find_syriatel_tx_any_account,
+                        )
+                        tx, _matched, reject = await find_syriatel_tx_any_account(
+                            provider_obj, tx_id, row_gsm or "")
                     else:
                         tx = await provider_obj.find_sham_tx(tx_id, "")
                         reject = None

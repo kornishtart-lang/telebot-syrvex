@@ -63,7 +63,7 @@ async def _card_settle_error(bot, state, message, lang, data,
     try:
         method = str(data.get("method_name") or "")
         base = journey_card_text(lang, deposit_id, method,
-                                 _claim_display(data, amount_usd))
+                                 _claim_display(data, amount_usd, lang))
         lines = base.split("\n")
         for i, ln in enumerate(lines):
             if ln.startswith("📊"):
@@ -93,7 +93,7 @@ async def _build_final_receipt(bot, state, message, user, lang, data,
     final_usd = Decimal(result.final_cents or 0) / Decimal("100")
     actual = f"{final_usd:.2f}"
     requested_disp = result.claimed_display or _claim_display(
-        data, Decimal(str(data.get("amount_usd") or "0")))
+        data, Decimal(str(data.get("amount_usd") or "0")), lang)
     diff_disp = result.amount_diff or "—"
 
     if result.amount_status == "underpaid":

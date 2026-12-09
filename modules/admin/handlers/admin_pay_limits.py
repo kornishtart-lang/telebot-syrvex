@@ -80,8 +80,11 @@ async def tsa_min_auto_prompt(callback: CallbackQuery, callback_data: TsaAdminCa
         text=get_text("btn_cancel", lang),
         callback_data=TsaAdminCallback(action="min_auto").pack()))
     await callback.message.edit_text(
+        # [V21.1/FIX-T2 — بلاغ ميداني: «تكود» في الحد الأدنى] القالب
+        # tsaadm_min_auto_prompt يحمل <code>0.1</code> — بلا parse_mode
+        # تظهر الوسوم خاماً أمام الأدمن (شاشة العرض المجاورة تمررها).
         get_text("tsaadm_min_auto_prompt", lang),
-        reply_markup=kb.as_markup())
+        reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 

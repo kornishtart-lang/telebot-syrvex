@@ -388,6 +388,11 @@ class DatabaseManager:
     async def set_deposit_amount_cents(self, deposit_id: int, amount_cents: int) -> None:
         return await self.tsa_deposits_repo.set_deposit_amount_cents(deposit_id, amount_cents)
 
+    async def set_deposit_provider_gsm(self, deposit_id: int, gsm: str) -> None:
+        """[V21.3/D-1] تسجيل الحساب الذي قبض المال (البحث المروح) —
+        تفويض مباشر للمستودع (عقد Facade القائم)."""
+        return await self.tsa_deposits_repo.set_deposit_provider_gsm(deposit_id, gsm)
+
     async def list_pending_auto_deposits(self, min_age_seconds: int = 0, limit: int = 32, only_unverified: bool = False):
         return await self.tsa_deposits_repo.list_pending_auto_deposits(min_age_seconds, limit, only_unverified)
 
