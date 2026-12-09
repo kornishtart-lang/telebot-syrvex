@@ -222,6 +222,11 @@ detect_restore_mode
 get_latest_migration_version() {
     # Prints the latest version string from schema_migrations, or "" if the
     # table is absent (e.g. fresh DB before any migration). Never raises.
+    local table_exists
+    table_exists="$(_psql_run -t -A \
+        -c "SELECT to_regclass('public.schema_migrations') IS NOT NULL" 2>/dev/null \
+        | tr -d '[:space:]' || true)"
+    [[ "$table_exists" == "t" ]] || return 0
     _psql_run -t -A \
         -c "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1" 2>/dev/null \
         | tr -d '[:space:]' || true

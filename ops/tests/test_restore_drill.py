@@ -92,6 +92,10 @@ class TestDrillStaticGates:
         assert restore.index('export PGPASSWORD="${POSTGRES_PASSWORD:-}"') < restore.index("\ndetect_restore_mode\n")
         assert "docker exec -i ... psql" not in restore
         assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in guarded
+        assert "to_regclass('public.schema_migrations') IS NOT NULL" in guarded
+        assert guarded.index("to_regclass('public.schema_migrations') IS NOT NULL") < guarded.index(
+            'SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1'
+        )
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in restore
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in guarded
         assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in poller
