@@ -437,9 +437,9 @@ class TestDrillFunctionalDocker:
 
             # the scratch DB must be gone (R-C2)
             listing = subprocess.run(
-                psql_base[:6] + ["-t", "-A", "-c",
-                                 "SELECT count(*) FROM pg_database "
-                                 "WHERE datname = 'shopbot_drill';"],
+                psql_base + ["-t", "-A", "-c",
+                             "SELECT count(*) FROM pg_database "
+                             "WHERE datname = 'shopbot_drill';"],
                 capture_output=True, text=True, env=pg_env).stdout.strip()
             assert listing == "0", "scratch drill DB was not dropped"
         finally:
