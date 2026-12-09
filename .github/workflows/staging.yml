@@ -36,6 +36,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: تثبيت rclone ومكتبة مفاتيح CI المؤقتة
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone
+          python -m pip install --quiet cryptography
+      - name: توليد بيئة staging المؤقتة
+        run: bash ops/ci/render_ci_env.sh
+      - name: تشغيل مكدس staging عبر Docker Compose
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot up -d --build
+      - name: إنشاء مخطط ORM الأساسي
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python -c "import asyncio; from database.manager import db_manager; asyncio.run(db_manager.init_db())"
+      - name: تطبيق migration سلسلة التدقيق قبل زرع البيانات
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm --entrypoint sh backup -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h db2 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -f /ops/db/migrations/0001_auditing.sql'
+      - name: زرع بيانات اختبار النسخ الاحتياطي
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python /scripts/seed_drill_data.py
       - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
         run: bash ops/ci/ci_bootstrap.sh
       - name: سلسلة الفحص (10 خطوات عقد Phase F)
@@ -67,6 +82,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: تثبيت rclone ومكتبة مفاتيح CI المؤقتة
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone
+          python -m pip install --quiet cryptography
+      - name: توليد بيئة staging المؤقتة
+        run: bash ops/ci/render_ci_env.sh
+      - name: تشغيل مكدس staging عبر Docker Compose
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot up -d --build
+      - name: إنشاء مخطط ORM الأساسي
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python -c "import asyncio; from database.manager import db_manager; asyncio.run(db_manager.init_db())"
+      - name: تطبيق migration سلسلة التدقيق قبل زرع البيانات
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm --entrypoint sh backup -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h db2 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -f /ops/db/migrations/0001_auditing.sql'
+      - name: زرع بيانات اختبار النسخ الاحتياطي
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python /scripts/seed_drill_data.py
       - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
         run: bash ops/ci/ci_bootstrap.sh
       - name: تشغيل النقع (ABORT THRESHOLDS — انحراف >10%)
