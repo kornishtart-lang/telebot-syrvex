@@ -112,8 +112,8 @@ services:
   # ── CI-only: the S3 stand-in (ADR-0021) ────────────────────────────────────
   minio:
     # The upstream MinIO CE images are no longer publicly pullable; use the
-    # free public Chainguard build, which keeps the MinIO CLI/API contract.
-    image: cgr.dev/chainguard/minio:latest
+    # free public Chainguard build, pinned to an immutable OCI manifest digest.
+    image: cgr.dev/chainguard/minio@sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c
     container_name: ci_bot-minio
     command: server /data --console-address ":9001"
     environment:

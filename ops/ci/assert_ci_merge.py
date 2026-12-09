@@ -26,7 +26,8 @@ Asserted (exit 0 = all hold; every failure prints FAIL <rule> <detail>):
     R4  the expected active stack is present: db2, redis2, backup,
         postgres-exporter, prometheus, grafana, node-exporter, minio,
         metrics, db-init (the full subsystem stack + CI helpers)
-    R5  minio image is RELEASE-pinned and healthchecks /minio/health/ready
+    R5  minio image is pinned to a release or OCI digest; runner bootstrap
+        probes /minio/health/ready (the minimal image has no curl)
     R6  the ONLY published port in the whole merge is minio's, bound to the
         runner's loopback (127.0.0.1) → container 9000
     R7  every `image:` reference is pinned (no :latest, no floating tag)
@@ -166,12 +167,17 @@ def check(expect: str, active: dict, raw_config: str) -> list[str]:
             fail("R4", f"expected services missing from the active merge: {sorted(missing)}")
         minio = active.get("minio") or {}
         image = str(minio.get("image") or "")
-        if not re.match(r"^minio/minio:RELEASE\.\d{4}-\d{2}-\d{2}T[\d-]+Z$", image):
-            fail("R5", f"minio image not RELEASE-pinned: {image!r}")
-        hc = str(minio.get("healthcheck", {}).get("test", "")) if isinstance(
-            minio.get("healthcheck"), dict) else ""
-        if "/minio/health/ready" not in hc:
-            fail("R5", "minio healthcheck does not probe /minio/health/ready")
+        release_pinned = re.match(
+            r"^minio/minio:RELEASE\.\d{4}-\d{2}-\d{2}T[\d-]+Z$", image)
+        chainguard_digest = re.match(
+            r"^cgr\.dev/chainguard/minio@sha256:[0-9a-f]{64}$", image)
+        if not (release_pinned or chainguard_digest):
+            fail("R5", f"minio image is not release/digest pinned: {image!r}")
+        bootstrap_path = Path(__file__).resolve().parents[2] / "ops" / "ci" / "ci_bootstrap.sh"
+        bootstrap = bootstrap_path.read_text(encoding="utf-8")
+        if ("curl --fail" not in bootstrap or
+                "http://localhost:${CI_MINIO_PORT}/minio/health/ready" not in bootstrap):
+            fail("R5", "runner bootstrap does not probe MinIO /minio/health/ready")
         all_ports = [(n, p) for n, s in active.items() for p in published_ports(s)]
         if len(all_ports) != 1 or all_ports[0][0] != "minio":
             fail("R6", f"expected exactly ONE published port (minio), got: {all_ports}")

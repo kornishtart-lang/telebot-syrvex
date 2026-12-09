@@ -173,9 +173,9 @@ jassert "$WORK/backup_state.json" "d.get('targets', {}).get('telegram') in ('ok'
 jassert "$WORK/backup_state.json" "d.get('last_artifact') == '$ARTIFACT'" "state last_artifact matches the ack"
 sidecar_sh "test -f \"/backups/$ARTIFACT\" && test -f \"/backups/$ARTIFACT.sig\"" \
     || die "artifact or .sig missing on /backups (container view)"
-sidecar_sh "test \"\$(stat -c %a \"/backups/$ARTIFACT\")\" = 600 && test \"\$(stat -c %a \"/backups/$ARTIFACT.sig\")\" = 600" \
-    || die "artifact/.sig permissions are not 600 (umask 077 contract)"
-echo "    artifact=$ARTIFACT (state ok, cloud ok, perms 600)"
+sidecar_sh "test \"\$(stat -c %a \"/backups/$ARTIFACT\")\" = 640 && test \"\$(stat -c %a \"/backups/$ARTIFACT.sig\")\" = 640" \
+    || die "artifact/.sig permissions are not 640 (backupcmd group-read contract)"
+echo "    artifact=$ARTIFACT (state ok, cloud ok, perms 640)"
 
 # ═════════════════════════════════════════════════════════════════════════════
 CURRENT_STEP="cloud asserts (MinIO objects)"

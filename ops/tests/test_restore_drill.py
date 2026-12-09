@@ -376,6 +376,7 @@ class TestDrillFunctionalDocker:
                 "PATH": os.path.dirname(shutil.which("pg_dump")) + ":"
                         + backup_env.get("PATH", ""),
                 "PGPASSWORD": password,
+                "POSTGRES_PASSWORD": password,
                 "POSTGRES_HOST": "127.0.0.1",
                 "POSTGRES_PORT": str(port),
                 "POSTGRES_DB": "livedb",

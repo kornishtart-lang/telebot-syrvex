@@ -849,6 +849,7 @@ class TestMigrationsFunctionalDocker:
         spec = importlib.util.spec_from_file_location(
             "migrate_func_test", ROOT / "ops" / "db" / "migrate.py")
         mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
         sys.modules["migrate"] = mod
         spec.loader.exec_module(mod)
         return mod
