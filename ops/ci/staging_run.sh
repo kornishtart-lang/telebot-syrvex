@@ -344,7 +344,11 @@ GOOD="$(newest_daily)"
 CODE="$(printf '%s' "$GOOD" | grep -oE '[0-9]{8}' | head -1)"
 [[ "$CODE" =~ ^[0-9]{8}$ ]] || die "cannot derive the YYYYMMDD code from $GOOD"
 GOOD_PHASE="$(guard_restore "$GOOD" "$CODE")"
-[[ "$GOOD_PHASE" == "done" ]] || die "guarded restore happy path ended in phase '${GOOD_PHASE}' (expected done)"
+if [[ "$GOOD_PHASE" != "done" ]]; then
+    RESTORE_FAILURE_STATE="$(sidecar_sh 'cat /backup_cmds/restore_state.json' 2>/dev/null || echo unavailable)"
+    echo "    restore_state=${RESTORE_FAILURE_STATE:0:500}"
+    die "guarded restore happy path ended in phase '${GOOD_PHASE}' (expected done)"
+fi
 sidecar_sh 'cat /backup_cmds/restore_state.json' > "$WORK/restore_state.json" 2>/dev/null || true
 jassert "$WORK/restore_state.json" "d.get('phase') == 'done'" "restore_state.json terminal phase done"
 # corrupted variant: the tampered artifact from injection A — the protocol
