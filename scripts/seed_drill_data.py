@@ -252,10 +252,15 @@ async def seed(force: bool = False) -> None:
               "referrals", "referral_commissions", "settings",
               "pending_deposits", "payment_methods"]
     print("seeded row counts:")
+    from sqlalchemy import func, select
     async with db_manager.get_session() as s2:
         for t in tables:
-            from sqlalchemy import text
-            n = (await s2.execute(text(f"SELECT count(*) FROM {t}"))).scalar()
+            table = Base.metadata.tables.get(t)
+            if table is None:
+                raise RuntimeError(f"drill table is not present in ORM metadata: {t}")
+            n = (await s2.execute(
+                select(func.count()).select_from(table)
+            )).scalar_one()
             print(f"  {t}: {n}")
     print(f"PII probe stored: settings[{PII_PROBE_KEY}] = {ciphertext[:24]}… "
           f"(len={len(ciphertext)})")

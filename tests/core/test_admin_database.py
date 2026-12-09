@@ -830,7 +830,8 @@ class TestVacuum:
 
         conn = MagicMock()
         conn.execution_options = AsyncMock()
-        conn.execute = AsyncMock()
+        conn.exec_driver_sql = AsyncMock()
+        conn.dialect.identifier_preparer.quote.side_effect = lambda name: f'"{name}"'
 
         engine = MagicMock()
         engine.url = "postgresql+asyncpg://bot:secret@db2:5430/shop"
@@ -853,7 +854,7 @@ class TestVacuum:
         conn.execution_options.assert_awaited_once_with(
             isolation_level="AUTOCOMMIT")
         assert engine.connect.call_count == 1
-        executed = [str(call.args[0]) for call in conn.execute.await_args_list]
+        executed = [str(call.args[0]) for call in conn.exec_driver_sql.await_args_list]
         assert len(executed) == 17  # [PLAN_TSA] withdrawal_requests (PHASE_14 was 16)
         assert all(sql.startswith("VACUUM ANALYZE ") for sql in executed)
         assert 'VACUUM ANALYZE "orders"' in executed

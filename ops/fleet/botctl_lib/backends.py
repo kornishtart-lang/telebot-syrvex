@@ -76,7 +76,7 @@ class LocalGpg:
     def _home(self, tenant_id: str) -> str:
         home = os.path.join(self.root, tenant_id)
         os.makedirs(home, exist_ok=True)
-        os.chmod(home, 0o700)
+        os.chmod(home, 0o700)  # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions — owner-only GPG keyring directory.
         return home
 
     def _run(self, home: str, args: list[str], data: bytes | None = None,

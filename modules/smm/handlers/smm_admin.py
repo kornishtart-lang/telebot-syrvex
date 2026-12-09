@@ -872,8 +872,8 @@ async def smm_admin_keys_receive_and_verify(message: Message,
     try:
         await smmpro_client.reload_credentials()
     except Exception as exc:   # pragma: no cover — المحاولة التالية تعيد الحل
-        logger.warning("[SMM-KEYS] reload_credentials بعد التدوير فشل: %s",
-                       redact(exc))
+        logger.warning("SMM client refresh failed (exception type: %s)",
+                       type(exc).__name__)
 
     await audit_service.log_action(
         message.from_user.id, "SMMPRO_KEY_ROTATED",

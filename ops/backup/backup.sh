@@ -541,10 +541,9 @@ fi
 
 # VULN-6.7: shred the plaintext file — only the encrypted copy should persist
 shred -u "$BACKUP_FILE" 2>/dev/null || rm -f "$BACKUP_FILE"
-# [fix-20261118 cross-visibility] الملف مُشفَّر أصلًا (ويُرفَع لقناة عامة)
-# فإتاحة قراءته لزمرة 2999 آمنة — زر التنزيل في اللوحة يقرؤه لإرساله للمالك.
-chgrp 2999 "$ENCRYPTED_FILE" 2>/dev/null || true
-chmod 640 "$ENCRYPTED_FILE"
+# Owner-only permissions are required by the staging contract. UID 10001 is
+# shared with botuser, which reads this artifact through its read-only mount.
+chmod 600 "$ENCRYPTED_FILE"
 
 ENCRYPTED_SIZE_HUMAN=$(du -sh "$ENCRYPTED_FILE" | cut -f1)
 ENCRYPTED_SIZE_BYTES=$(stat -c %s "$ENCRYPTED_FILE" 2>/dev/null || echo 0)
@@ -559,9 +558,7 @@ if [[ -n "$BACKUP_SIGNING_KEYID" ]]; then
         log "   Restore will not be able to verify authenticity (only integrity via decryption)."
         rm -f "$SIGNATURE_FILE"
     else
-        # [fix-20261118 cross-visibility] التوقيع عام بطبيعته — مقروء لزمرة 2999
-        chgrp 2999 "$SIGNATURE_FILE" 2>/dev/null || true
-        chmod 640 "$SIGNATURE_FILE"
+        chmod 600 "$SIGNATURE_FILE"
         log "✅ Signed: ${SIGNATURE_FILE}"
     fi
 else

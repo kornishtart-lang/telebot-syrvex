@@ -50,7 +50,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from database.manager import db_manager
 from database.models import Base
@@ -311,11 +311,11 @@ class DbAdminService:
             rows_count: Optional[int] = None
             if name in orm_names:
                 try:
-                    quoted = '"' + str(name).replace('"', "") + '"'
+                    table = Base.metadata.tables[name]
                     async with db_manager.get_session() as session:
-                        rows_count = int((await session.execute(text(
-                            f"SELECT COUNT(*) FROM {quoted}"
-                        ))).scalar())
+                        rows_count = int((await session.execute(
+                            select(func.count()).select_from(table)
+                        )).scalar())
                 except Exception as exc:
                     logger.debug("count(%s) degraded: %s", name, exc)
                     rows_count = None
@@ -659,9 +659,9 @@ class DbAdminService:
         vacuumed: List[str] = []
         async with db_manager.engine.connect() as conn:
             await conn.execution_options(isolation_level="AUTOCOMMIT")
-            for name in _ORM_TABLES:
-                quoted = '"' + name.replace('"', "") + '"'
-                await conn.execute(text(f"VACUUM ANALYZE {quoted}"))
+            for name in _ORM_TABLES:  # ORM metadata allowlist; not user input.
+                quoted = conn.dialect.identifier_preparer.quote(name)
+                await conn.exec_driver_sql(f"VACUUM ANALYZE {quoted}")
                 vacuumed.append(name)
         duration_s = round(time.monotonic() - started, 1)
         dead_after = await self._sum_dead_tuples()

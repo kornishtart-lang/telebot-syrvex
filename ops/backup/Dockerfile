@@ -30,13 +30,14 @@ FROM alpine:3.20
 # [V4 Phase C] rclone pinned to 1.66.0-r5 (alpine:3.20 community, verified
 # 2026-11-02). R7: pinned package version, never :latest.
 # [phase-0.T0.6] backupcmd group with fixed GID 2999 created here and in the
-# bot Dockerfile; the backup user is added to it. /backup_cmds is owned by
-# backup:backupcmd with mode 2770 (setgid bit so new files inherit the group).
+# bot Dockerfile; the backup user is added to it. UID 10001 matches botuser so
+# the bot can read owner-only backup artifacts from its read-only mount.
+# /backup_cmds is owned by backup:backupcmd with mode 2770 (setgid bit).
 RUN apk add --no-cache postgresql15-client gnupg curl bash supercronic tini redis rclone==1.66.0-r5 \
   && ln -sf /sbin/tini /usr/bin/tini \
   && ln -sf /usr/bin/supercronic /usr/local/bin/supercronic \
   && addgroup -S backup \
-  && adduser -S backup -G backup \
+  && adduser -S -u 10001 -G backup backup \
   && addgroup -g 2999 -S backupcmd \
   && addgroup backup backupcmd \
   && mkdir -p /backups /backup_cmds /gnupg /ops/cloud /ops/backup /etc/cron.d \

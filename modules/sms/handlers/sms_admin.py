@@ -335,8 +335,8 @@ async def sms_admin_keys_receive_and_verify(message: Message, state: FSMContext,
     try:
         await smspool_client.reload_credentials()
     except Exception as exc:   # pragma: no cover — المحاولة التالية تعيد الحل
-        logger.warning("[SMS-KEYS] reload_credentials بعد التدوير فشل: %s",
-                       redact(exc))
+        logger.warning("SMS client refresh failed (exception type: %s)",
+                       type(exc).__name__)
 
     await audit_service.log_action(
         message.from_user.id, "SMSPOOL_KEY_ROTATED",

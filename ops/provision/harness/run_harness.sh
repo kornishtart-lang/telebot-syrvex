@@ -107,17 +107,18 @@ build_release_zip() { # <sandbox> <variant: clean|dirty|missingkey>
 }
 
 # ── [phase-1.T1.2] the pre-made "bootstrap init" .env ─────────────────────
-# Realistic content: a real-shape BOT_TOKEN (live-verified by the fictional
-# bootstrap init), generated secrets, .env.example's development defaults
+# Synthetic content: a shape-valid BOT_TOKEN generated at runtime (the harness
+# never calls Telegram), generated secrets, .env.example's development defaults
 # (the kit must normalize APP_ENV/ENVIRONMENT/DEBUG to production), and NO
 # GPG values (bootstrap init does not create GPG material) unless asked.
 make_existing_env() { # <dest> <with_gpg:0|1>
-    local dest="$1" with_gpg="$2" f1 f2
+    local dest="$1" with_gpg="$2" f1 f2 bot_token
+    bot_token="123456789:$(printf '%36s' '' | tr ' ' 'A')"
     f1="$(python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())')"
     f2="$(python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())')"
     {
         echo "# .env — كتبه bootstrap.sh (harness planting)"
-        echo "BOT_TOKEN=998877665:AAHfAKx3SampleSampleSampleSampleSampleX"
+        echo "BOT_TOKEN=${bot_token}"
         echo "ADMIN_IDS=998877665"
         echo "APP_ENV=development"
         echo "ENVIRONMENT=development"

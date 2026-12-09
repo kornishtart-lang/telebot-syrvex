@@ -121,21 +121,27 @@ async def _reencrypt_value(value: Optional[str]) -> Optional[str]:
 async def migrate_table(table: str, pk_col: str, columns: List[str],
                         batch_size: int, verify_only: bool) -> Tuple[int, int]:
     """Migrates one table. Returns (reencrypted_count, skipped_count)."""
-    from sqlalchemy import text
+    from sqlalchemy import select, update
     from database.manager import db_manager
+    from database.models import Base
 
     reencrypted = 0
     skipped = 0
     failed = 0
 
-    # Build a dynamic query using raw SQL for flexibility (different tables
-    # have different schemas; we just need pk + encrypted columns).
-    cols_csv = ", ".join([pk_col] + columns)
-    select_sql = f"SELECT {cols_csv} FROM {table}"
-    # NOTE: in production, add WHERE clauses to limit scope (e.g., only active rows).
+    # Resolve identifiers only through the application's ORM metadata; all
+    # values in TARGETS must correspond to mapped columns.
+    model_table = Base.metadata.tables.get(table)
+    if model_table is None or pk_col not in model_table.c:
+        raise ValueError(f"invalid migration target: {table}.{pk_col}")
+    try:
+        encrypted_columns = [model_table.c[col] for col in columns]
+    except KeyError as exc:
+        raise ValueError(f"invalid encrypted column for {table}") from exc
+    selected_columns = [model_table.c[pk_col], *encrypted_columns]
 
     async with db_manager.get_session() as session:
-        rows = (await session.execute(text(select_sql))).fetchall()
+        rows = (await session.execute(select(*selected_columns))).fetchall()
 
     logger.info(f"[{table}] Found {len(rows)} rows to check (columns: {columns})")
 
@@ -178,12 +184,12 @@ async def migrate_table(table: str, pk_col: str, columns: List[str],
                 continue
 
         if updates and not verify_only:
-            set_clause = ", ".join([f"{c} = :{c}" for c in updates.keys()])
-            update_sql = f"UPDATE {table} SET {set_clause} WHERE {pk_col} = :pk"
-            params = dict(updates)
-            params["pk"] = row_pk
             async with db_manager.get_session() as session:
-                await session.execute(text(update_sql), params)
+                await session.execute(
+                    update(model_table)
+                    .where(model_table.c[pk_col] == row_pk)
+                    .values(**updates)
+                )
                 await session.commit()
             reencrypted += len(updates)
             logger.info(f"[{table}] row {row_pk}: re-encrypted {len(updates)} columns")

@@ -26,9 +26,10 @@ BOT_ROOT = Path(__file__).resolve().parent.parent
 if str(BOT_ROOT) not in sys.path:
     sys.path.insert(0, str(BOT_ROOT))
 
-from sqlalchemy import text  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 
 from database.manager import db_manager  # noqa: E402
+from database.models import Setting  # noqa: E402
 from utils.security import _get_fernet, decrypt_value  # noqa: E402
 
 PROBE_KEY = "drill_pii_probe_phone"
@@ -39,14 +40,14 @@ async def main(db_name: str) -> int:
     _get_fernet()  # startup fail-fast check — the exact call main.py makes
 
     # Point the shared engine at the requested database (drill/scratch copy).
-    url = str(db_manager.engine.url).rsplit("/", 1)[0] + f"/{db_name}"
+    url = db_manager.engine.url.set(database=db_name)
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     engine = create_async_engine(url, echo=False)
     Session = async_sessionmaker(engine, expire_on_commit=False)
 
     async with Session() as session:
         ct = (await session.execute(
-            text(f"SELECT value FROM settings WHERE key='{PROBE_KEY}'")
+            select(Setting.value).where(Setting.key == PROBE_KEY)
         )).scalar()
         if ct is None:
             print(f"❌ no PII probe row found in {db_name} (seed first)")

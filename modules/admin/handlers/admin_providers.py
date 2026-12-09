@@ -656,8 +656,8 @@ async def aluu_keys_receive_secret_and_verify(message: Message, state: FSMContex
         await live.reload_credentials()
         await invalidate_provider_health(pid)
     except Exception as exc:  # pragma: no cover — إعادة المحاولة عند الطلب التالي
-        logger.warning("[PROVIDER-PANEL] reload_credentials بعد تدوير %s فشل: %s",
-                       pid, exc)
+        logger.warning("provider refresh failed for %s (exception type: %s)",
+                       pid, type(exc).__name__)
 
     await audit_service.log_action(
         user.telegram_id, "PROVIDER_KEYS_ROTATED",

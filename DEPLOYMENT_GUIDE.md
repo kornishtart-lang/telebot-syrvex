@@ -245,7 +245,7 @@ nano .env
 
 ```env
 # === Telegram Bot ===
-BOT_TOKEN=1234567890:AAH_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+BOT_TOKEN=REPLACE_WITH_TOKEN_FROM_BOTFATHER
 ADMIN_IDS=123456789
 
 # === Application ===
