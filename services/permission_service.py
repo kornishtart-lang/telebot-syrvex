@@ -382,7 +382,7 @@ class PermissionService:
         # كل الأفعال: toggle_*/resume/keys/balances/health/pending/review/
         # retry/wd). الأفعال الحساسة تعاد فحصها داخل المعالج (نمط FINAL-FIX
         # MOD-005): keys/keys_local/keys_crypto → SUPER_ADMIN · retry →
-        # تحت advisory ‏0x75A1.
+        # تحت advisory 0x75A1.
         'tsaadm:':                   'manage_store',
         # [PLAN_TSA / PHASE_15 — ج-10] مداخل المستخدم العامة (الملكية تُفحص
         # داخل المعالجات — عرف my_order) — مسجلة هنا وفي USER_BROWSE_PREFIXES

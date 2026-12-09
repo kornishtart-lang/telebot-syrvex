@@ -457,7 +457,7 @@ class OrderCreationService:
                 final_total = max(0, total_cents - discount_cents)
                 if user.balance < final_total:
                     # [AUDIT-FIX-P5 CORE-020] rollback صريح
-                    # [NAV-CAT v3.0 / المرحلة 4 — 4.6/‏P-43] رسالة الرصيد كانت
+                    # [NAV-CAT v3.0 / المرحلة 4 — 4.6/P-43] رسالة الرصيد كانت
                     # نصاً خاماً يكشف رصيد المستخدم في toast السلة — الآن مفتاح
                     # i18n بلا أرقام رصيد إطلاقاً (المطلوب فقط، لا الرصيد).
                     await session.rollback()

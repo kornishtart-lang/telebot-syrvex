@@ -333,7 +333,7 @@ class CatalogService(CatalogInventoryMixin):
         """إنشاء منتج جديد في قاعدة البيانات — إضافة description_en
 
         [P3-V2 / AD-8 / AD-08] دفاع عمق بنفس قواعد مسار التعديل
-        (update_product): سعر <= 0 ومخزون < ‎-1 مرفوضان — القاعدة في الخدمة
+        (update_product): سعر <= 0 ومخزون < -1 مرفوضان — القاعدة في الخدمة
         تحرس أي مستدعٍ مستقبلي لا رحلة FSM وحدها.
         """
         if int(price_usd) <= 0:

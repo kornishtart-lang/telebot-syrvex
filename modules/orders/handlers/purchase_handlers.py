@@ -958,7 +958,7 @@ async def _server_options_step(event, state: FSMContext, product, lang: str):
 
     if server_mode == "select" and server_list:
         # [NAV-CAT v3.0 / المرحلة 4 — 4.2] تعليم وضع خطوة السيرفر — تستهلكه
-        # وجهة الرجوع من خطوة الاسم (server) وحرْق شاشة الرجوع select/‏manual.
+        # وجهة الرجوع من خطوة الاسم (server) وحرْق شاشة الرجوع select/manual.
         await state.update_data(server_choices=server_list, server_page=0,
                                 server_step_mode="select")
         await state.set_state(PurchaseFSM.waiting_for_server_id)

@@ -36,6 +36,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: تثبيت rclone ومكتبة مفاتيح CI المؤقتة
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone
+          python -m pip install --quiet cryptography
+      - name: توليد بيئة staging المؤقتة
+        run: bash ops/ci/render_ci_env.sh
+      - name: تشغيل مكدس staging عبر Docker Compose
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot up -d --build
+      - name: إنشاء المخطط وزرع بيانات اختبار النسخ الاحتياطي
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python /scripts/seed_drill_data.py
       - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
         run: bash ops/ci/ci_bootstrap.sh
       - name: سلسلة الفحص (10 خطوات عقد Phase F)
@@ -67,6 +78,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: تثبيت rclone ومكتبة مفاتيح CI المؤقتة
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone
+          python -m pip install --quiet cryptography
+      - name: توليد بيئة staging المؤقتة
+        run: bash ops/ci/render_ci_env.sh
+      - name: تشغيل مكدس staging عبر Docker Compose
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot up -d --build
+      - name: إنشاء المخطط وزرع بيانات اختبار النسخ الاحتياطي
+        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python /scripts/seed_drill_data.py
       - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
         run: bash ops/ci/ci_bootstrap.sh
       - name: تشغيل النقع (ABORT THRESHOLDS — انحراف >10%)

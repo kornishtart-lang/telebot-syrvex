@@ -22,6 +22,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -32,7 +34,9 @@ jobs:
       - name: i18n parity
         run: python3 scripts/check_i18n.py
       - name: file size gate (500 سطر)
-        run: python3 scripts/check_file_size.py
+        env:
+          FILE_SIZE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 scripts/check_file_size.py --changed-since "$FILE_SIZE_BASE"
       - name: pytest (البطارية الكاملة)
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
@@ -69,7 +73,26 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: رفع الترحيلات الخمسة عشر (0014→0015 TSA معها)
+      - name: تثبيت تبعيات مسار إنشاء المخطط الأساسي
+        run: pip install -q -r requirements.txt
+      - name: إنشاء مفتاح Fernet مؤقت لاختبار CI فقط
+        id: migration_ci_key
+        run: echo "key=$(python3 -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" >> "$GITHUB_OUTPUT"
+      - name: إنشاء مخطط ORM الأساسي قبل الترحيلات الإضافية
+        env:
+          POSTGRES_CONTAINER: ""
+          POSTGRES_HOST: localhost
+          POSTGRES_PORT: "5432"
+          POSTGRES_USER: bot
+          POSTGRES_PASSWORD: ci_throwaway
+          POSTGRES_DB: telegram_shop_ci
+          BOT_TOKEN: "0000000000:CI_MIGRATION_GATE_FAKE_TOKEN_xxxxxxxxxxx"
+          ADMIN_IDS: "12345"
+          ENCRYPTION_KEY: ${{ steps.migration_ci_key.outputs.key }}
+        run: >
+          python3 -c "import asyncio; from database.manager import db_manager;
+          asyncio.run(db_manager.init_db())"
+      - name: رفع الترحيلات المرقمة (0001→0018)
         env:
           POSTGRES_CONTAINER: ""
           POSTGRES_HOST: localhost

@@ -128,6 +128,16 @@ class TestStagingWorkflowShape:
         assert jobs["live-bot-smoke"]["needs"] == "smoke-gate"
         assert jobs["live-bot-smoke"]["if"] == "needs.smoke-gate.outputs.enabled == 'true'"
 
+    def test_real_stack_setup_precedes_bootstrap(self):
+        jobs = _load_workflow()["jobs"]
+        for job_name in ("subsystem", "soak"):
+            runs = [str(step.get("run", "")) for step in jobs[job_name]["steps"]]
+            render = next(i for i, run in enumerate(runs) if "ops/ci/render_ci_env.sh" in run)
+            compose_up = next(i for i, run in enumerate(runs) if "up -d --build" in run)
+            seed = next(i for i, run in enumerate(runs) if "seed_drill_data.py" in run)
+            bootstrap = next(i for i, run in enumerate(runs) if "ops/ci/ci_bootstrap.sh" in run)
+            assert render < compose_up < seed < bootstrap
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Compose merge (gate F-2) — via the single source of truth in ops/ci/
