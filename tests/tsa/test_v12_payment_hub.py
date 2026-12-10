@@ -333,8 +333,13 @@ class _Msg:
 
 
 async def test_9_account_combined_single_message(monkeypatch):
-    """«0992601782 • 00293687» برسالة واحدة → الحساب محفوظ فوراً (يفك
-    التباس المالك: أدخل القيمتين متبادلتين في الخطوتين)."""
+    """«0992601782 • 00293687» برسالة واحدة → الحساب يعمل فوراً (يفك
+    التباس المالك: أدخل القيمتين متبادلتين في الخطوتين).
+
+    [V23-HUB — تحديث التوقع بإسناد قرار المالك 2026-12-10 «أول حساب
+    يصبح الرئيسي تلقائياً»]: العالم هنا بلا رئيسي — الحساب الأول يُحفظ
+    **رئيسياً** (KV gsm + code) لا في قائمة الإضافيين، ورسالة التأكيد
+    تحمل «الحساب الرئيسي» (نمط Store Pro المرجعي)."""
     import modules.admin.handlers.admin_pay_setup  # noqa: F401 — الأب أولاً
     from modules.admin.handlers import admin_pay_accounts as acc
     values: dict = {}
@@ -342,10 +347,11 @@ async def test_9_account_combined_single_message(monkeypatch):
     state = _State({"acc": None})
     msg = _Msg("0992601782 • 00293687")
     await acc.tsa_accounts_gsm_save(msg, state, make_admin())
-    stored = json.loads(values["tsa_syriatel_accounts"])
-    assert stored == [{"gsm": "0992601782", "code": "00293687"}]
+    assert values["tsa_syriatel_gsm"] == "0992601782"     # [V23] رئيسي لا إضافي
+    assert values["tsa_syriatel_cash_code"] == "00293687"
+    assert json.loads(values.get("tsa_syriatel_accounts", "[]")) == []
     args = " ".join(str(c.args[0]) for c in msg.answer.await_args_list)
-    assert "أُضيف الحساب" in args
+    assert "الحساب الرئيسي" in args
 
 
 async def test_9b_account_single_number_still_two_steps(monkeypatch):

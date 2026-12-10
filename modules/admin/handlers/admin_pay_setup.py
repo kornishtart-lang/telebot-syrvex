@@ -127,7 +127,13 @@ async def _provider_ready(provider: str) -> bool:
 @router.callback_query(TsaAdminCallback.filter(F.action == "provider"))
 async def tsa_provider_screen(callback: CallbackQuery, callback_data: TsaAdminCallback,
                              user, state: FSMContext = None):
-    """شاشة مزوّد واحدة: الحالة + وجهة الاستقبال الحالية + تفعيل + ضبط."""
+    """شاشة مزوّد واحدة: الحالة + وجهة الاستقبال الحالية + تفعيل + ضبط.
+
+    [V23-HUB — قرار المالك 2026-12-10 «اللوحة عشوائية وملبكة»]: سيريتيل
+    كاش لا تمر هنا بعد الآن — زرها (في البوابة أو الوجهات) يفتح **لوحة
+    الحسابات الموحّدة** مباشرة (admin_pay_accounts) حيث الحالة والأزرار
+    كلها. هذا التحويل يحفظ أي زر عابر قديم في رسائل سابقة (لا 404).
+    شام كاش كما هي حرفياً."""
     lang = _lang_of(user)
     which = str(callback_data.value or "")
     if which not in ("sham", "syriatel", "crypto"):
@@ -137,20 +143,19 @@ async def tsa_provider_screen(callback: CallbackQuery, callback_data: TsaAdminCa
         from modules.admin.handlers.admin_pay import tsa_admin_main
         # الكريبتو يبقى صف تفعيل مباشراً في اللوحة (زر toggle_crypto القائم)
         return await tsa_admin_main(callback, user, state)
+    if which == "syriatel":
+        # تحويل صامت — هذا هو المسار الطبيعي الجديد (لا توست في كل ضغطة)
+        from modules.admin.handlers.admin_pay_accounts import tsa_accounts_open
+        return await tsa_accounts_open(callback, user, state)
 
-    title = get_text(f"tsaadm_provider_screen_{which}", lang)
-    if which == "sham":
-        dest = await settings_service.get_tsa_sham_address()
-        dest_line = (get_text("tsaadm_provider_dest_line", lang,
-                              dest=esc(dest))
-                     if dest else get_text("tsaadm_provider_dest_missing", lang))
-        enabled = await settings_service.is_tsa_sham_enabled()
-    else:
-        dest = await settings_service.get_tsa_syriatel_gsm()
-        dest_line = (get_text("tsaadm_provider_dest_line", lang,
-                              dest=esc(dest))
-                     if dest else get_text("tsaadm_provider_dest_missing", lang))
-        enabled = await settings_service.is_tsa_syriatel_enabled()
+    # [V23-HUB] شام حصراً — سيريتيل تُدار كلها من لوحة الحسابات الموحّدة
+    # (admin_pay_accounts): الحالة + الأكواد + التفعيل + المزامنة هناك.
+    title = get_text("tsaadm_provider_screen_sham", lang)
+    dest = await settings_service.get_tsa_sham_address()
+    dest_line = (get_text("tsaadm_provider_dest_line", lang,
+                          dest=esc(dest))
+                 if dest else get_text("tsaadm_provider_dest_missing", lang))
+    enabled = await settings_service.is_tsa_sham_enabled()
     master = await settings_service.is_tsa_auto_deposit_enabled()
 
     text = (title + "\n" + dest_line + "\n\n" +
@@ -158,30 +163,14 @@ async def tsa_provider_screen(callback: CallbackQuery, callback_data: TsaAdminCa
                      state=_status_icon(master)) + "\n" +
             get_text("tsaadm_provider_enabled_line", lang,
                      state=_status_icon(enabled)))
-    # [V8-JOURNEY-FIX] سيريتيل: كود العرض (ما يراه الزبون) + سطر الحسابات
-    # الإضافية للتناوب — الرقم داخلي للتحقق حصراً ولا يظهر للزبون أبداً.
-    if which == "syriatel":
-        code = await settings_service.get_tsa_syriatel_cash_code()
-        text += "\n" + (
-            get_text("tsaadm_provider_code_line", lang, code=esc(code))
-            if code else get_text("tsaadm_provider_code_missing", lang))
-        extras = await settings_service.get_tsa_syriatel_accounts()
-        text += "\n" + get_text(
-            "tsaadm_provider_accounts_line", lang, count=len(extras))
     kb = InlineKeyboardBuilder()
     kb.row(InlineKeyboardButton(
         text=get_text("tsaadm_provider_toggle_row", lang,
                       state=_status_icon(enabled)),
-        callback_data=TsaAdminCallback(
-            action=f"toggle_{which}").pack()))
+        callback_data=TsaAdminCallback(action="toggle_sham").pack()))
     kb.row(InlineKeyboardButton(
         text=get_text("btn_tsa_setup", lang),
-        callback_data=TsaAdminCallback(
-            action=f"setup_{which}").pack()))
-    if which == "syriatel":
-        kb.row(InlineKeyboardButton(
-            text=get_text("btn_tsa_accounts", lang),
-            callback_data=TsaAdminCallback(action="accounts").pack()))
+        callback_data=TsaAdminCallback(action="setup_sham").pack()))
     kb.row(InlineKeyboardButton(
         text=get_text("btn_back", lang),
         callback_data=TsaAdminCallback(action="main").pack()))
@@ -195,11 +184,23 @@ async def tsa_provider_screen(callback: CallbackQuery, callback_data: TsaAdminCa
 @router.callback_query(TsaAdminCallback.filter(F.action.in_(["setup_sham", "setup_syriatel"])))
 async def tsa_setup_prompt(callback: CallbackQuery, callback_data: TsaAdminCallback,
                            user, state: FSMContext):
+    """[V23-HUB — قرار المالك 2026-12-10 «مسار الوصول الصعب + واجهة غريبة"]:
+    سيريتيل: **لا مطالبة FSM رقم→كود بعد الآن** — زر الضبط القديم يفتح
+    لوحة الحسابات (أول حساب يُضاف بـ«رقم • كود» يصبح الرئيسي مباشرة).
+    المعالجات القائمة (tsa_setup_save/tsa_setup_code_save) تبقى تعمل لمن
+    كان منتصف الرحلة — لا زر يقود إليها.
+    شام: مطالبة الضبط كما هي حرفياً."""
     lang = _lang_of(user)
     if not await _is_manage_store(user):
         return await callback.answer(get_text("err_no_permission", lang),
                                      show_alert=True)
     which = "sham" if callback_data.action == "setup_sham" else "syriatel"
+    if which == "syriatel":
+        if state:
+            await state.clear()
+        from modules.admin.handlers.admin_pay_accounts import tsa_accounts_open
+        await callback.answer(get_text("tsaadm_setup_moved_toast", lang))
+        return await tsa_accounts_open(callback, user, state)
     await state.set_state(TsaSetupState.waiting_sham_address
                           if which == "sham" else TsaSetupState.waiting_syriatel_gsm)
     kb = InlineKeyboardBuilder()

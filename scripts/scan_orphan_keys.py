@@ -33,15 +33,14 @@ HISTORICAL_TEXT_SCRIPTS = re.compile(r"^v\d+_texts\.py$")
 
 # [PHASE_8 تدقيق يدوي] مفاتيح تُستهلك **ديناميكياً** (f-string بلاحقات
 # محصورة) — المسح الحرفي يرى أنها يتامى وهي حية:
-#   * tsaadm_provider_screen_{which} — which ∈ (sham, syriatel)
-#     (admin_pay_setup.provider_screen + payments_code._auto_readiness)
 #   * tsaadm_setup_{which}_prompt / tsaadm_setup_what_{which} —
-#     admin_pay_setup.tsa_setup_prompt/save (which ∈ sham, syriatel)
+#     admin_pay_setup.tsa_setup_prompt/save (which ∈ sham حصراً من الواجهة
+#     [V23-HUB]، وsyriatel باقٍ لرحلات FSM منتصفة العمر حصراً)
+#   * [V23-HUB] tsaadm_provider_screen_syriatel + tsaadm_setup_syriatel_prompt
+#     + btn_tsa_accounts حُذفت من اللغات — مسار «ضبط سيريتيل» تقاعد كله
+#     (سيريتيل تُدار من لوحة الحسابات الموحّدة admin_pay_accounts).
 DYNAMIC_WHITELIST = {
-    "tsaadm_provider_screen_sham",
-    "tsaadm_provider_screen_syriatel",
     "tsaadm_setup_sham_prompt",
-    "tsaadm_setup_syriatel_prompt",
     "tsaadm_setup_what_sham",
     "tsaadm_setup_what_syriatel",
 }

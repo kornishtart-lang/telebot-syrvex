@@ -145,7 +145,12 @@ async def account_states() -> list[dict]:
             state = STATE_OK
         age_min = (int((time.time() - bal_ts) // 60)
                    if (bal is not None and bal_ts) else None)
-        return {"gsm": gsm, "code": code, "cap": cap, "bal": bal,
+        return {"gsm": gsm, "code": code, "cap": cap,
+                # [V23-HUB] السقف الخاص الفعلي (None = سقف المتجر الافتراضي
+                # — يعرض بلا وسم «سقف خاص» كاذب؛ جذر تشويش لوحة V22)
+                "own_cap": (None if cap_override is None
+                            else int(cap_override)),
+                "bal": bal,
                 "remaining": remaining, "state": state,
                 "bal_age_min": age_min, "primary": bool(primary)}
 

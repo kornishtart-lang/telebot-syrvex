@@ -429,7 +429,12 @@ async def test_v8_16_admin_skip_code_keeps_current(monkeypatch):
 
 
 async def test_v8_17_admin_provider_screen_code_and_accounts(monkeypatch):
-    """شاشة مزوّد سيريتيل: سطر الكود + عدد الحسابات + زر 🗂 إدارة الحسابات."""
+    """شاشة مزوّد سيريتيل.
+
+    [V23-HUB — تحديث التوقع بإسناد قرار المالك 2026-12-10 «اللوحة عشوائية
+    ومربكة»]: provider:syriatel يفتح **لوحة الحسابات الموحّدة** مباشرة
+    (لا شاشة مزوّد وسيطة): الكود + الحساب الإضافي معروضان، وأزرار الإضافة
+    والتفعيل داخل اللوحة (كان زر 🗂 إدارة الحسابات يقود لشاشة ثانية)."""
     from modules.admin.handlers import admin_pay_setup as setup
     from utils.callback_factories import TsaAdminCallback
     await set_kv(monkeypatch, {
@@ -443,10 +448,14 @@ async def test_v8_17_admin_provider_screen_code_and_accounts(monkeypatch):
         make_admin(), None)
     text = cb.message.edit_text.await_args.args[0]
     assert "00293687" in text                # كود العرض للأدمن
-    assert "1" in text                        # حساب إضافي واحد
+    assert "11336699" in text                 # كود الحساب الإضافي في اللوحة
+    assert "0995556677" in text               # الرقم الداخلي (أدمن حصراً)
     kb = cb.message.edit_text.await_args.kwargs["reply_markup"]
     cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
-    assert any(c.startswith("tsaadm:accounts") for c in cbs)
+    # [V23] أزرار اللوحة نفسها — لا وسيط
+    assert any(c.startswith("tsaadm:acc_add") for c in cbs)
+    assert any(c.startswith("tsaadm:toggle_syriatel") for c in cbs)
+    assert any(c.startswith("tsaadm:acc_sync") for c in cbs)
 
 
 async def test_v8_18_admin_accounts_add_and_delete(monkeypatch):
@@ -503,10 +512,14 @@ def test_v8_20_i18n_keys_present():
     root = Path(__file__).resolve().parent.parent.parent
     ar = json.loads((root / "utils/locales/ar.json").read_text(encoding="utf-8"))
     en = json.loads((root / "utils/locales/en.json").read_text(encoding="utf-8"))
+    # [V23-HUB] tsaadm_provider_code_line وbtn_tsa_accounts حُذفا مع تقاعد
+    # شاشة مزوّد سيريتيل (اللوحة الموحّدة تعرض الكود والحسابات) — انحراف
+    # موثَّق في STATE.md بند V23، لا تمرير فشل صامت.
     for key in ("tsa_dep_amount_first", "wallet_manual_notice",
                 "wallet_method_legend", "wallet_proof_text_hint",
                 "btn_dep_change_amount", "btn_dep_change_method",
-                "tsaadm_provider_code_line", "btn_tsa_accounts",
+                "tsaadm_accounts_saved_primary",
+                "tsaadm_accounts_saved_primary_update",
                 "tsaadm_setup_code_prompt", "tsaadm_accounts_title",
                 "btn_tsa_acc_add", "btn_tsa_acc_del"):
         assert key in ar and key in en, f"{key} مفقود في إحدى اللغتين"

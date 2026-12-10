@@ -429,8 +429,12 @@ class TestSmmLocaleKeys:
         # الامتلاء للزبون tsa_dep_code_state_* · ملاحظات الكود الوحيد ·
         # شاشة الحسابات والأرصدة الموحّدة tsaadm_acc_* · أزرارها btn_tsa_acc_*)
         # → 1608.
-        assert len(ar) == 1608 == len(en), \
-            f"parity must be 1608=1608 after V22-CAP (got {len(ar)}={len(en)})"
+        # [V23-HUB — لوحة حسابات سيريتيل الموحّدة 2026-12-10]: +7 (رسالتا
+        # الرئيسي الأول/تحديثه · تلميح استبدال الرئيسي · تنبيه الفراغ ·
+        # زرا شاشة الوجهات · توست الانتقال) − 6 (شاشة مزوّد سيريتيل المتقاعدة
+        # ورسائلها) → 1609.
+        assert len(ar) == 1609 == len(en), \
+            f"parity must be 1609=1609 after V23-HUB (got {len(ar)}={len(en)})"
 
     def test_literal_values_spot_check(self):
         """عينة القيم الحرفية الملزمة — [HOTFIX-3] سعر النتيجة صار سعر البيع

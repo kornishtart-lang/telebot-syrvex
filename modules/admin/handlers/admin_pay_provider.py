@@ -335,11 +335,13 @@ async def destinations_screen(callback: CallbackQuery,
         text=get_text("btn_payadm_dest_sync", lang),
         callback_data=TsaAdminCallback(action="dest_sync").pack()))
     kb.row(InlineKeyboardButton(
-        text=get_text("btn_tsa_setup", lang) + " — شام",
+        text=get_text("btn_payadm_dest_setup_sham", lang),
         callback_data=TsaAdminCallback(action="setup_sham").pack()))
+    # [V23-HUB — قرار المالك 2026-12-10 «مسار الوصول الصعب + واجهة غريبة»]:
+    # سيريتيل كاش تُدار من لوحة الحسابات الموحّدة (لا مطالبة FSM رقم→كود).
     kb.row(InlineKeyboardButton(
-        text=get_text("btn_tsa_setup", lang) + " — سيريتيل",
-        callback_data=TsaAdminCallback(action="setup_syriatel").pack()))
+        text=get_text("btn_payadm_syr_accounts", lang),
+        callback_data=TsaAdminCallback(action="accounts").pack()))
     for network in USDT_NETWORKS:
         kb.row(InlineKeyboardButton(
             text=get_text("btn_payadm_dest_usdt_set", lang, network=network),

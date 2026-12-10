@@ -193,7 +193,13 @@ async def test_7_master_toggle_button_flips_kv_and_audits(monkeypatch):
 
 
 async def test_8_provider_screen_shows_destination_and_setup_button(monkeypatch):
-    """شاشة المزوّد تعرض الوجهة الحالية + زر ⚙️ الضبط + زر رجوع."""
+    """شاشة المزوّد تعرض الوجهة الحالية + زر رجوع.
+
+    [V23-HUB — تحديث التوقع بإسناد قرار المالك 2026-12-10 «مسار الوصول
+    الصعب + واجهة غريبة»]: سيريتيل لا تمر عبر شاشة مزوّد وسيطة بعد الآن —
+    provider:syriatel يفتح لوحة الحسابات الموحّدة (وجهة الاستقبال الداخلية
+    معروضة في ترويستها + أزرار الإضافة/التفعيل/المزامنة داخلها — لا زر
+    ⚙️ ضبط يقفز لمطالبة FSM نصية)."""
     from modules.admin.handlers import admin_pay_setup
     from utils.callback_factories import TsaAdminCallback
     await set_kv(monkeypatch, {"tsa_syriatel_gsm": "0992601782"})
@@ -205,8 +211,9 @@ async def test_8_provider_screen_shows_destination_and_setup_button(monkeypatch)
     markup = cb.message.edit_text.await_args.kwargs.get("reply_markup")
     buttons = [(b.text, b.callback_data)
                for row in markup.inline_keyboard for b in row]
-    assert "0992601782" in text                     # الوجهة الحالية
-    assert any("setup_syriatel" in c for _, c in buttons)   # ⚙️ الضبط
+    assert "0992601782" in text                     # الوجهة الداخلية للأدمن
+    assert any("tsaadm:acc_add" in c for _, c in buttons)   # [V23] الإضافة داخل اللوحة
+    assert not any("setup_syriatel" in c for _, c in buttons)  # [V23] لا مطالبة FSM
     assert any("عودة" in t for t, _ in buttons)     # زر الرجوع (btn_back)
 
 

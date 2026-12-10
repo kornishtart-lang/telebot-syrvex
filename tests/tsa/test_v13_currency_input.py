@@ -330,9 +330,17 @@ async def test_v13_11_tx_step_passes_claim_currency(monkeypatch):
 
     monkeypatch.setattr(deposit_auto_service, "verify_and_credit", fake_verify)
     msg = FakeMsg("288100001")
-    await deposit_auto.tsa_auto_tx_step(msg, st, user, bot=AsyncMock())
+    bot = AsyncMock()
+    await deposit_auto.tsa_auto_tx_step(msg, st, user, bot=bot)
+    # [V23-G1 — تحديث التوقع بإسناد بلاغ المالك «أرقامي الحقيقية كأمثلة»]:
+    # كان الاختبار يمر **صدفةً** — مثال قالب البطاقة كان يحمل الرقم نفسه
+    # (288100001) فتمر مطابقة النص على مجرد مثال القالب لا على الإيصال.
+    # المثال صار 123456789 (لا رقم حقيقي في أي نص) — والإيصال الحقيقي
+    # يصل عبر تحرير بطاقة الرحلة (bot.edit_message_text على البطاقة
+    # المخزنة) أو بطاقة بديلة (msg.answer) — يُفحص المساران معاً.
     answered = " ".join(str(a) for a in msg.answer.await_args_list)
-    assert "288100001" in answered               # رسالة النجاح
+    edited = " ".join(str(a) for a in bot.edit_message_text.await_args_list)
+    assert "288100001" in (answered + edited)   # الإيصال برقم العملية
     dep = await db_manager.get_or_create_auto_deposit(
         user_id=user.telegram_id, provider="tsa_syriatel",
         amount_cents=400, method_name="سيريتيل كاش",
