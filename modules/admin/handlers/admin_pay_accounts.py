@@ -302,8 +302,13 @@ async def tsa_accounts_cap_save(message: Message, state: FSMContext, user):
     if value < 0:
         await message.answer(get_text("tsaadm_acc_cap_invalid", lang))
         return
-    await settings_service.set_setting(
+    saved = await settings_service.set_setting(
         "tsa_syriatel_capacity_syp", str(value), admin_id=user.telegram_id)
+    if not saved:
+        # [V22.1-HOTFIX] لا «تم الحفظ» كاذب عند فشل الكتابة في قاعدة البيانات.
+        logger.error("V22.1: فشل حفظ سقف المتجر الافتراضي (DB)")
+        await message.answer(get_text("tsaadm_accounts_save_failed", lang))
+        return
     from database.manager import db_manager
     await db_manager.add_audit_log(
         admin_id=user.telegram_id, action="TSA_SETTINGS_UPDATED",
@@ -400,17 +405,25 @@ async def tsa_accounts_edit_save(message: Message, state: FSMContext, user):
     await state.clear()
     from database.manager import db_manager
     if idx == 0:
-        await settings_service.set_setting(
+        saved = await settings_service.set_setting(
             "tsa_syriatel_cash_code", code_part,
             admin_id=user.telegram_id)
-        if cap is not None:
-            await settings_service.set_setting(
-                "tsa_syriatel_primary_cap", str(cap),
-                admin_id=user.telegram_id)
-        else:
-            # إعادة الكتابة بقيمة فارغة = العودة لسقف المتجر الافتراضي
-            await settings_service.set_setting(
-                "tsa_syriatel_primary_cap", "", admin_id=user.telegram_id)
+        if not saved:
+            # [V22.1-HOTFIX] فشل الكتابة → فشل صريح لا نجاح كاذب.
+            logger.error("V22.1: فشل حفظ كود الرئيسي المعدّل (DB)")
+            await message.answer(
+                get_text("tsaadm_accounts_save_failed", lang))
+            return
+        # إعادة الكتابة بقيمة فارغة = العودة لسقف المتجر الافتراضي
+        saved_cap = await settings_service.set_setting(
+            "tsa_syriatel_primary_cap",
+            str(cap) if cap is not None else "",
+            admin_id=user.telegram_id)
+        if not saved_cap:
+            logger.error("V22.1: فشل حفظ سقف الرئيسي المعدّل (DB)")
+            await message.answer(
+                get_text("tsaadm_accounts_save_failed", lang))
+            return
         await db_manager.add_audit_log(
             admin_id=user.telegram_id, action="TSA_SETTINGS_UPDATED",
             target_type="TSA", target_id="tsa_syriatel_cash_code",
@@ -427,8 +440,14 @@ async def tsa_accounts_edit_save(message: Message, state: FSMContext, user):
             acc.pop("cap", None)
         else:
             acc["cap"] = int(cap)
-        await settings_service.set_tsa_syriatel_accounts(
+        saved = await settings_service.set_tsa_syriatel_accounts(
             accounts, admin_id=user.telegram_id)
+        if not saved:
+            # [V22.1-HOTFIX] فشل الكتابة → فشل صريح لا نجاح كاذب.
+            logger.error("V22.1: فشل حفظ تحرير حساب إضافي (DB)")
+            await message.answer(
+                get_text("tsaadm_accounts_save_failed", lang))
+            return
         await db_manager.add_audit_log(
             admin_id=user.telegram_id, action="TSA_SETTINGS_UPDATED",
             target_type="TSA", target_id="tsa_syriatel_accounts",
@@ -460,8 +479,14 @@ async def tsa_accounts_del(callback: CallbackQuery,
     if idx < 1 or idx > len(accounts):
         return await callback.answer(get_text("err_generic_short", lang))
     removed = accounts.pop(idx - 1)
-    await settings_service.set_tsa_syriatel_accounts(
+    saved = await settings_service.set_tsa_syriatel_accounts(
         accounts, admin_id=user.telegram_id)
+    if not saved:
+        # [V22.1-HOTFIX] فشل الحذف في DB — الحساب باقٍ فعلياً؛ لا رسالة
+        # «تم الحذف» كاذبة (اللوحة تعيد رسم الواقع من قاعدة البيانات).
+        logger.error("V22.1: فشل حذف حساب سيريتيل إضافي (DB) — باقٍ فعلياً")
+        return await callback.answer(
+            get_text("tsaadm_accounts_save_failed", lang), show_alert=True)
     from database.manager import db_manager
     await db_manager.add_audit_log(
         admin_id=user.telegram_id, action="TSA_SETTINGS_UPDATED",

@@ -1387,6 +1387,7 @@
   "tsaadm_accounts_primary_line": "⭐ Primary account: code <code>{code}</code> · internal number <code>{gsm}</code>",
   "tsaadm_accounts_removed": "🗑 Account removed — deposits rotate among the rest.",
   "tsaadm_accounts_saved": "✅ Account added: code <code>{code}</code> — live in the customer screen right away.",
+  "tsaadm_accounts_save_failed": "❌ Database save failed — nothing was actually added or changed. Try again; if it keeps failing, check the bot logs (search for set_setting failed).",
   "tsaadm_accounts_saved_primary": "✅ This is now the <b>main account</b>: code <code>{code}</code> — live in the customer screen right away.",
   "tsaadm_accounts_saved_primary_update": "✅ Main account updated: code <code>{code}</code> — effective immediately.",
   "tsaadm_accounts_title": "📶 Syriatel Cash — accounts & balances",

@@ -98,15 +98,27 @@ async def _save_account_pair(message: Message, state: FSMContext, user,
         # مكرر بذات الرقم في الإضافيين يُستبعد (تنظيف الدورة القديمة).
         accounts = [a for a in accounts
                     if str(a.get("gsm") or "") != gsm]
-        await settings_service.set_tsa_syriatel_accounts(
+        # [V22.1-HOTFIX — بلاغ المالك 2026-12-11 «عطاني أنه تمت الإضافة
+        # ولم يُضف»]: set_setting يبتلع خطأ الكتابة ويُعيد False — تُنفَّذ
+        # الكتابات كلها ثم أي فشل → فشل صريح، لا نجاح كاذب.
+        saved = await settings_service.set_tsa_syriatel_accounts(
             accounts, admin_id=user.telegram_id)
-        await settings_service.set_setting(
+        saved &= await settings_service.set_setting(
             "tsa_syriatel_gsm", gsm, admin_id=user.telegram_id)
-        await settings_service.set_setting(
+        saved &= await settings_service.set_setting(
             "tsa_syriatel_cash_code", code, admin_id=user.telegram_id)
-        await settings_service.set_setting(
+        saved &= await settings_service.set_setting(
             "tsa_syriatel_primary_cap",
-            str(int(cap)) if cap is not None else "", admin_id=user.telegram_id)
+            str(int(cap)) if cap is not None else "",
+            admin_id=user.telegram_id)
+        if not saved:
+            logger.error(
+                "V22.1: فشل حفظ الحساب الرئيسي في قاعدة البيانات "
+                "(gsm=%s, extras=%s) — رسالة فشل صريحة للأدمن",
+                gsm, len(accounts))
+            await message.answer(
+                get_text("tsaadm_accounts_save_failed", lang))
+            return
         cap_note = "" if cap is None else f" cap={cap}"
         is_first = not force_primary and (not primary_gsm or not primary_code)
         await db_manager.add_audit_log(
@@ -130,8 +142,16 @@ async def _save_account_pair(message: Message, state: FSMContext, user,
             if cap is not None:
                 row["cap"] = int(cap)
             accounts.append(row)
-        await settings_service.set_tsa_syriatel_accounts(
+        saved = await settings_service.set_tsa_syriatel_accounts(
             accounts, admin_id=user.telegram_id)
+        if not saved:
+            # [V22.1-HOTFIX] فشل الكتابة → فشل صريح لا نجاح كاذب.
+            logger.error(
+                "V22.1: فشل حفظ حساب سيريتيل كاش الإضافي في قاعدة البيانات "
+                "(total=%s) — رسالة فشل صريحة للأدمن", len(accounts))
+            await message.answer(
+                get_text("tsaadm_accounts_save_failed", lang))
+            return
         cap_note = "" if cap is None else f" cap={cap}"
         await db_manager.add_audit_log(
             admin_id=user.telegram_id, action="TSA_SETTINGS_UPDATED",

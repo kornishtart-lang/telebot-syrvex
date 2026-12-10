@@ -357,7 +357,15 @@ async def _toggle_kv(callback, user, key: str, new_value: str,
     """قلب KV + AuditLog(TSA_SETTINGS_UPDATED) + إعادة رسم شاشة المزوّد.
     [V7] عند التفعيل مع وجهة ناقصة → التنبيه يوجّه لزر ⚙️ الضبط (لا env)."""
     lang = _lang_of(user)
-    await settings_service.set_setting(key, new_value, admin_id=user.telegram_id)
+    saved = await settings_service.set_setting(
+        key, new_value, admin_id=user.telegram_id)
+    if not saved:
+        # [V22.1-HOTFIX] فشل قلب الإعداد في قاعدة البيانات → تنبيه فشل
+        # صريح، لا توست «تم» كاذب يوهم تفعيل/إيقافاً لم يحدث.
+        logger.error(
+            "V22.1: فشل قلب الإعداد %s في قاعدة البيانات (DB)", key)
+        return await callback.answer(
+            get_text("tsaadm_accounts_save_failed", lang), show_alert=True)
     from database.manager import db_manager
     await db_manager.add_audit_log(
         admin_id=user.telegram_id, action="TSA_SETTINGS_UPDATED",

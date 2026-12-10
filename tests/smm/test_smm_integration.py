@@ -433,8 +433,11 @@ class TestSmmLocaleKeys:
         # الرئيسي الأول/تحديثه · تلميح استبدال الرئيسي · تنبيه الفراغ ·
         # زرا شاشة الوجهات · توست الانتقال) − 6 (شاشة مزوّد سيريتيل المتقاعدة
         # ورسائلها) → 1609.
-        assert len(ar) == 1609 == len(en), \
-            f"parity must be 1609=1609 after V23-HUB (got {len(ar)}={len(en)})"
+        # [V23.1-HOTFIX — بلاغ المالك 2026-12-11 «عطاني أنه تمت الإضافة
+        # ولم يُضف»]: +1 (tsaadm_accounts_save_failed — فشل الحفظ الصريح
+        # في قاعدة البيانات بدل النجاح الكاذب) → 1610.
+        assert len(ar) == 1610 == len(en), \
+            f"parity must be 1610=1610 after V23.1 (got {len(ar)}={len(en)})"
 
     def test_literal_values_spot_check(self):
         """عينة القيم الحرفية الملزمة — [HOTFIX-3] سعر النتيجة صار سعر البيع

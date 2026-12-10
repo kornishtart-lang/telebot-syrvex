@@ -411,6 +411,62 @@ async def test_c5_store_default_cap_fsm(monkeypatch):
     assert values["tsa_syriatel_capacity_syp"] == "20000"   # لم تتغير
 
 
+async def test_c5b_save_failure_no_false_success(monkeypatch):
+    """[V22.1-HOTFIX] بلاغ المالك 2026-12-11 («عطاني أنه تمت الإضافة ولم
+    يُضف»): فشل الكتابة في قاعدة البيانات → رسالة فشل صريحة — لا رسالة
+    «✅ أُضيف الحساب / أصبح الحساب الرئيسي» كاذبة، ولا إعادة رسم لوحة
+    تُظهر حساباً غير محفوظ."""
+    from modules.admin.handlers import admin_pay_accounts as ap
+    from modules.admin.handlers import admin_pay_setup as aps
+    from database.manager import db_manager
+    from services.settings_service import SettingsService
+    from services.settings_service import settings_service as _instance
+    monkeypatch.setattr(db_manager, "add_audit_log", AsyncMock())
+    values = {"tsa_syriatel_accounts": "[]"}
+    await set_kv(monkeypatch, values)
+
+    async def failing_set(key, value, admin_id=None):
+        return False  # قاعدة البيانات ترفض الكتابة (يبتلعها set_setting)
+    monkeypatch.setattr(SettingsService, "set_setting",
+                        staticmethod(failing_set))
+    if "set_setting" in vars(_instance):  # ظل instance يسبق رقعة الصنف
+        monkeypatch.setattr(_instance, "set_setting",
+                            staticmethod(failing_set))
+
+    # الإضافة (لا رئيسي بعد → مسار «أول حساب = الرئيسي»): فشل الكتابة →
+    # فشل صريح — لا «أصبح هذا الحساب الرئيسي» كاذبة ولا «أُضيف الحساب».
+    msg = FakeMsg("0992609999 • 00293999")
+    await ap.tsa_accounts_gsm_save(msg, FakeState(), make_admin())
+    args = " ".join(str(c.args[0]) for c in msg.answer.await_args_list)
+    assert "أُضيف الحساب" not in args             # لا نجاح كاذب (إضافي)
+    assert "أصبح هذا" not in args                 # لا نجاح كاذب (رئيسي)
+    assert "حُدِّث الحساب الرئيسي" not in args
+    assert "فشل الحفظ في قاعدة البيانات" in args  # فشل صريح
+    assert json.loads(values["tsa_syriatel_accounts"]) == []  # لم يُلوَّث
+
+    # الحذف كذلك: فشل الكتابة → تنبيه فشل، لا «حُذف الحساب»
+    values["tsa_syriatel_accounts"] = json.dumps(
+        [{"gsm": "0992609999", "code": "00293999"}])
+    cb = FakeCb("tsaadm:acc_del:1")
+    from utils.callback_factories import TsaAdminCallback
+    await ap.tsa_accounts_del(
+        cb, TsaAdminCallback(action="acc_del", value="1"), make_admin())
+    joined = " ".join(cb.answered)
+    assert "حُذف الحساب" not in joined
+    assert "فشل الحفظ في قاعدة البيانات" in joined
+
+    # زر التفعيل في اللوحة نفسها (_toggle_kv): فشل قلب KV → توست الفشل
+    # وحده — لا توست «تم التفعيل/الإيقاف» كاذب.
+    cb2 = FakeCb("tsaadm:toggle:syriatel")
+    await aps.tsa_toggle_syriatel(
+        cb2, TsaAdminCallback(action="toggle_syriatel"), make_admin())
+    # توست واحد غير فارغ = الفشل الصريح حصراً (الإقرار الفارغ الختامي
+    # callback.answer() المعتاد لا يُحتسب) — لا توست «تم التفعيل» كاذب.
+    non_empty = [t for t in cb2.answered if t.strip()]
+    assert len(non_empty) == 1
+    assert "فشل الحفظ في قاعدة البيانات" in non_empty[0]
+
+
 # ══ C-6: محرك المزامنة ═════════════════════════════════════════════════════
 
 class _FakeProvider:

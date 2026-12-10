@@ -1387,6 +1387,7 @@
   "tsaadm_accounts_primary_line": "⭐ الحساب الرئيسي: الكود <code>{code}</code> · الرقم الداخلي <code>{gsm}</code>",
   "tsaadm_accounts_removed": "🗑 حُذف الحساب — توزّع الإيداعات على الباقين.",
   "tsaadm_accounts_saved": "✅ أُضيف الحساب: الكود <code>{code}</code> — يعمل فوراً في شاشة الزبون.",
+  "tsaadm_accounts_save_failed": "❌ فشل الحفظ في قاعدة البيانات — لم يُضف أو يُعدَّل أي شيء فعلياً. أعد المحاولة، وإن تكرر الفشل راجع سجلات البوت (ابحث عن set_setting failed).",
   "tsaadm_accounts_saved_primary": "✅ أصبح هذا <b>الحساب الرئيسي</b>: الكود <code>{code}</code> — يعمل فوراً في شاشة الزبون.",
   "tsaadm_accounts_saved_primary_update": "✅ حُدِّث الحساب الرئيسي: الكود <code>{code}</code> — يسري فوراً.",
   "tsaadm_accounts_title": "📶 سيريتيل كاش — الحسابات والأرصدة",
