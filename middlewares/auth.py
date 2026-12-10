@@ -504,7 +504,12 @@ class AdminMiddleware(BaseMiddleware):
         # [V13-CURRENCY-NATIVE] زرّا اختيار عملة شام كاش (ل.س/$) — داخل
         # FSM المستخدم نفسه (الحارس الحقيقي: سياق tsa_sham داخل المعالج)
         # — مسجلة هنا وفي PREFIX_PERMISSION_MAP معاً كعرف RBAC-SYNC-FIX.
-        "tsa_curr_syp", "tsa_curr_usd", "tsa_verify_payment",
+        "tsa_curr_syp", "tsa_curr_usd",
+        # [V21-NOVA-PARITY] زر «✅ تحقق من الدفعة» في افتتاحية سيريتيل
+        # (نقطة تحوّل الرحلة داخل FSM المستخدم — الحارس الحقيقي: سياق
+        # tsa_syriatel داخل المعالج) — مسجل هنا وفي PREFIX_PERMISSION_MAP
+        # معاً كعرف RBAC-SYNC-FIX.
+        "tsa_verify_payment",
     )
 
     # [P3-V2 / AD-7 / AD-09-13] خريطة أوامر بلا معالجات أُفرغت — كان فيها

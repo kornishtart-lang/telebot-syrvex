@@ -194,7 +194,7 @@ class TestDockerfileBackupGates:
     def test_non_root_user(self):
         content = _read("ops/backup/Dockerfile")
         assert "USER backup" in content, "sidecar must not run as root"
-        assert "adduser -S -u 10001 -G backup backup" in content
+        assert "adduser -S backup" in content
 
     def test_tini_entrypoint(self):
         content = _read("ops/backup/Dockerfile")

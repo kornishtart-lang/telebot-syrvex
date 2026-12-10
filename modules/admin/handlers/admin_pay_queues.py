@@ -6,7 +6,7 @@
   * الأرصدة (بالتبريد الداخلي ب-6) + زر التحديث المحترم للتبريد
   * 🩺 فحص الاتصال (probe حي — جديد v2)
   * 🤖 طابور الإيداعات التلقائية المعلقة (صفحات 8) + [🔄 إعادة تحقق] تحت
-    advisory 0x75A1 (نفس مفتاح reconcile)
+    advisory ‏0x75A1 (نفس مفتاح reconcile)
   * ✅ طابور «مُتحقَّق مسبقاً» (سقف/قديم/EUR/الظل) بأزرار الحسم القائمة
   * قائمة «قيد الانتظار الكريبتو» (عناوين حية بمدة متبقية + منتهية) + قائمة
     Underpaid بأزرار رفض/انتظار (قرار Manual_accept من لوحة TSA — 16-9)
@@ -216,7 +216,7 @@ async def tsa_pending_resolve(callback: CallbackQuery, callback_data: TsaAdminCa
 @router.callback_query(TsaAdminCallback.filter(F.action == "retry"))
 async def tsa_pending_retry(callback: CallbackQuery, callback_data: TsaAdminCallback, user):
     """[زر «إعادة تحقق» — V14-RETRY-FIX] يستدعي verify_and_credit تحت
-    advisory 0x75A1 نفسه (يستبعد مع مهمة reconcile — لا تنفيذ مزدوج).
+    advisory ‏0x75A1 نفسه (يستبعد مع مهمة reconcile — لا تنفيذ مزدوج).
 
     رقم العملية يُستخرج من العلامة (TXTRY|{tx} أو TSAV|...|{tx}) — كان
     الزر يمرر نص العلامة **كاملاً** كرقم عملية (``TSAV|over_cap|5000``)

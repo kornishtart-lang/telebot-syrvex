@@ -478,7 +478,10 @@ async def test_v8_18_admin_accounts_add_and_delete(monkeypatch):
         cb, TsaAdminCallback(action="acc_del", value="1"), make_admin())
     assert json.loads(values["tsa_syriatel_accounts"]) == []
     text = cb.message.edit_text.await_args.args[0]
-    assert "لا حسابات إضافية" in text
+    # [V22-CAP] شاشة الحسابات الكاملة: الرئيسي باقٍ وحده (بلا «إضافي» بعد
+    # الحذف) — كان نص «لا حسابات إضافية» القديم.
+    assert "الحساب الرئيسي" in text
+    assert "0995556677" not in text
 
 
 async def test_v8_19_admin_accounts_bad_gsm_rejected(monkeypatch):

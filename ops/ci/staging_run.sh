@@ -337,11 +337,6 @@ except Exception:
         (( waited > CI_RESTORE_TIMEOUT )) && die "restore_state.json never reached a terminal phase within ${CI_RESTORE_TIMEOUT}s (last: '${phase}')"
         sleep "$CI_POLL_INTERVAL"
     done
-    if [[ "$phase" != "done" ]]; then
-        local failure_state
-        failure_state="$(sidecar_sh 'cat /backup_cmds/restore_state.json 2>/dev/null' 2>/dev/null || true)"
-        [[ -n "$failure_state" ]] && echo "    restore_state.json: ${failure_state}" >&2
-    fi
     echo "$phase"
 }
 GOOD="$(newest_daily)"

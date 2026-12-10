@@ -425,8 +425,12 @@ class TestSmmLocaleKeys:
         # [V21.3 — بلاغ الميدان 2026-12-09 «الأرقام المتعددة عند المزود»]:
         # +1 (tsa_dep_intro_syriatel_multi — افتتاحية كتلة الأكواد؛ نص
         # tsa_dep_cards_note حُدِّث لعهد «أي كود») → 1576.
-        assert len(ar) == 1576 == len(en), \
-            f"parity must be 1576=1576 after V21.3 (got {len(ar)}={len(en)})"
+        # [V22-CAP — سعة استقبال سيريتيل 2026-12-10]: +32 مفتاحاً (علامات
+        # الامتلاء للزبون tsa_dep_code_state_* · ملاحظات الكود الوحيد ·
+        # شاشة الحسابات والأرصدة الموحّدة tsaadm_acc_* · أزرارها btn_tsa_acc_*)
+        # → 1608.
+        assert len(ar) == 1608 == len(en), \
+            f"parity must be 1608=1608 after V22-CAP (got {len(ar)}={len(en)})"
 
     def test_literal_values_spot_check(self):
         """عينة القيم الحرفية الملزمة — [HOTFIX-3] سعر النتيجة صار سعر البيع

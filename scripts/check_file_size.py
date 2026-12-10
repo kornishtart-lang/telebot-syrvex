@@ -10,21 +10,17 @@
 
 الاستخدام:
     python scripts/check_file_size.py
-    python scripts/check_file_size.py --changed-since <BASE_SHA>  # وضع CI
 يجب تشغيله من جذر المشروع (المجلد الذي يحتوي على `main.py`).
-وضع CI يفحص الملفات المتغيرة فقط، ويسمح بملف legacy المتجاوز إذا لم يزد طوله.
 
 يعمل السكربت دون أي اعتماديات خارجية (Python 3.8+).
 """
 
 from __future__ import annotations
 
-import argparse
 import os
-import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
 # ════════════════════════════════════════════════════════════════════════
 # الإعدادات
@@ -130,40 +126,12 @@ def collect_python_files(project_root: Path) -> List[Path]:
     return files
 
 
-def find_violations(
-    project_root: Path, changed_since: Optional[str] = None
-) -> List[Tuple[Path, int]]:
-    """يعيد الملفات المخالفة، مع خيار فحص Python المتغير فقط.
-
-    في وضع CI لا يُعاد فتح دين تقني قديم: الملف المتجاوز الموجود في BASE يُقبل
-    ما دام لم يزد طوله، أما الملفات الجديدة أو التي كانت دون الحد فتظل محكومة
-    بحد 500 سطر.
-    """
+def find_violations(project_root: Path) -> List[Tuple[Path, int]]:
+    """يعيد قائمة الملفات التي تجاوزت الحد مع عدد أسطرها."""
     violations: List[Tuple[Path, int]] = []
-    if changed_since is None:
-        files = collect_python_files(project_root)
-    else:
-        changed = subprocess.run(
-            ["git", "diff", "--name-only", "--diff-filter=ACMR",
-             changed_since, "--", "*.py"],
-            cwd=project_root, capture_output=True, text=True, check=True,
-        ).stdout.splitlines()
-        files = [project_root / name for name in changed]
-        files = [p for p in files if p.is_file() and not is_excluded(p, project_root)]
-        print(f"ملفات Python المتغيرة منذ {changed_since}: {len(files)}")
-
-    for py_file in files:
+    for py_file in collect_python_files(project_root):
         n = count_lines(py_file)
         if n > MAX_LINES:
-            if changed_since is not None:
-                rel = py_file.relative_to(project_root).as_posix()
-                old = subprocess.run(
-                    ["git", "show", f"{changed_since}:{rel}"],
-                    cwd=project_root, capture_output=True, text=True,
-                )
-                old_lines = len(old.stdout.splitlines()) if old.returncode == 0 else 0
-                if old_lines > MAX_LINES and n <= old_lines:
-                    continue
             violations.append((py_file, n))
     # ترتيب تنازلي حسب عدد الأسطر (الأخطر أولاً)
     violations.sort(key=lambda x: x[1], reverse=True)
@@ -204,23 +172,13 @@ def render_table(violations: List[Tuple[Path, int]], project_root: Path) -> str:
 # ════════════════════════════════════════════════════════════════════════
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="فحص حجم ملفات Python")
-    parser.add_argument(
-        "--changed-since", metavar="BASE_SHA",
-        help="في CI افحص ملفات Python المتغيرة منذ commit الأساس فقط، مع منع نمو legacy",
-    )
-    args = parser.parse_args()
     project_root = find_project_root()
     print(MSG_HEADER.format(max=MAX_LINES))
     print(f"جذر المشروع: {project_root}")
     print(f"المجلدات المستثناة: {', '.join(EXCLUDED_DIRS)}")
     print()
 
-    try:
-        violations = find_violations(project_root, changed_since=args.changed_since)
-    except (OSError, subprocess.CalledProcessError) as exc:
-        print(f"تعذّر تحديد ملفات Python المتغيرة: {exc}", file=sys.stderr)
-        return 2
+    violations = find_violations(project_root)
 
     if not violations:
         print(MSG_OK.format(max=MAX_LINES))

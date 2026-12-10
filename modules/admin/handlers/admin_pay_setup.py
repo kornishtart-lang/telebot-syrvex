@@ -22,11 +22,9 @@ FSM قصير العمر بنمط admin_providers الحرفي؛ الصلاحية
 from __future__ import annotations
 
 import logging
-import re
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -35,31 +33,19 @@ from utils.callback_factories import TsaAdminCallback
 from utils.security import esc
 from utils.translations import get_text
 
+# [V22-CAP-SPLIT] المشتركات في ورقة بلا دورة استيراد (راجع docstring الوحدة)
+# — إعادة التصدير تحافظ على كل مستورد قائم (ADR-0003).
+from modules.admin.handlers.admin_pay_common import (  # noqa: E402,F401
+    _SYR_GSM_RE,
+    _TSA_CODE_RE,
+    _SHAM_ADDR_MAX,
+    _lang_of,
+    _is_manage_store,
+    TsaSetupState,
+)
+
 router = Router()
 logger = logging.getLogger(__name__)
-
-# رقم سيريتيل السوري: 10 أرقام يبدأ بـ09 (شام 09{3,5,8}/سيريتيل 09{5,6,9})
-_SYR_GSM_RE = re.compile(r"^09\d{8}$")
-_SHAM_ADDR_MAX = 128
-
-# [V8-JOURNEY-FIX] كود العرض للزبون: 4..16 رقماً/حرفاً إنجليزياً (مثال 00293687)
-_TSA_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
-
-
-class TsaSetupState(StatesGroup):
-    """FSM ضبط الوجهات — قصير العمر (يُمسح فور الاستقبال)."""
-    waiting_sham_address = State()
-    waiting_syriatel_gsm = State()
-    # [V8] سيريتيل: بعد الرقم (داخلي للتحقق) يُطلب كود العرض الذي يراه الزبون
-    waiting_syriatel_code = State()
-    # [V8] إدارة حسابات التناوب (تعدد حسابات سيريتيل — حد إيداع لكل حساب)
-    waiting_acc_gsm = State()
-    waiting_acc_code = State()
-
-
-def _lang_of(user) -> str:
-    from config.settings import DEFAULT_LANGUAGE
-    return user.language if user and user.language else DEFAULT_LANGUAGE
 
 
 async def _probe_destination_balance(which: str):
@@ -86,13 +72,6 @@ async def _probe_destination_balance(which: str):
 
 def _status_icon(on: bool) -> str:
     return "🟢" if on else "⏸"
-
-
-async def _is_manage_store(user) -> bool:
-    """إعادة فحص داخلية (نمط FINAL-FIX MOD-005) — الميدلوير يفحص البادئة
-    وهذا يفحص الدور للرسائل/الـ FSM."""
-    from database.constants import UserRole
-    return getattr(user, "role", None) in (UserRole.ADMIN, UserRole.SUPER_ADMIN)
 
 
 # ── الصف الرئيسي: 🤖 الدفع التلقائي (KV الموحّد — يسري فوراً) ─────────────

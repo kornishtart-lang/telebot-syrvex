@@ -259,6 +259,15 @@ async def verify_and_credit(
                     logger.warning(
                         "TSA: تعذر تسجيل الحساب القابض #%s (%s): %s",
                         deposit.id, matched_gsm, exc)
+                # [V22-CAP] رصيد الحساب القابض يرتفع محلياً بمقدار العملية
+                # فور التحقق (بلا نداء API) — لوح السعة يرى الامتلاء حال
+                # وقوعه (شرح المالك: سقف الحساب 15000 ل.س — تعدد الأكواد).
+                try:
+                    from services import syriatel_capacity
+                    await syriatel_capacity.apply_local_credit(
+                        str(matched_gsm), tx.amount)
+                except Exception as exc:  # أفضل جهد — لا يعطل الائتمان
+                    logger.debug("V22-CAP: رفع الرصيد المحلي تخطّي: %s", exc)
             if tx is None and reject:
                 result.outcome = OUTCOME_REJECTED_CHECK
                 result.reject_reason = reject

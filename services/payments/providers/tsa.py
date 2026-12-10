@@ -175,6 +175,20 @@ class TSAProvider(PaymentProvider):
             logger.warning("TSA balance (سيريتيل كاش): %s", err)
         return out
 
+    async def syriatel_balance_for(self, gsm: str) -> Decimal:
+        """[V22-CAP] رصيد حساب سيريتيل بعينه (ل.س) — سعة الاستقبال.
+
+        زر مزامنة الأدمن ومهمة السعة المجدولة يقرآن كل حساب على حدة
+        (الرئيسي والإضافيون — القبض على «الممتلئ» منها). التبريد الداخلي
+        ب-6 مفتاحه لكل gsm فالنداءان المتتاليان على حسابين مختلفين
+        مسموحان (حد الوثائق: نداءان/دقيقة). الأخطاء من الشجرة الموحدة
+        حصراً (D-4) — 429 يحمل retry_after ويحترمه المستهلك."""
+        client = self._client()
+        try:
+            return await client.syriatel_balance(str(gsm or "").strip() or None)
+        except TsaError as exc:
+            raise to_provider_error(exc) from exc
+
     async def find_sham_tx(self, tx: str,
                            account_address: str) -> Optional[NormalizedIncomingTx]:
         """find_tx شام (الوارد حصراً — تأكيد حي) — None = غير موجودة.

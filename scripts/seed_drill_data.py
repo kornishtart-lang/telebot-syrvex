@@ -235,13 +235,10 @@ async def seed(force: bool = False) -> None:
             is_clawed_back=(i == 4),
         ))
 
-    # ── settings (7): four restore-gate defaults plus metadata and PII probe
+    # ── settings (4) incl. the encrypted PII probe ─────────────────────
     ciphertext = encrypt_value(PII_PROBE_PHONE)  # bot code path, ENCRYPTION_KEYS
     session.add_all([
-        Setting(key="dollar_rate", value="1250000"),
-        Setting(key="emergency_stop", value="false"),
-        Setting(key="store_mode", value="MANUAL"),
-        Setting(key="min_deposit", value="100"),
+        Setting(key="store_mode", value="FULL"),
         Setting(key="maintenance_message", value="نحتاج دقيقة للصيانة"),
         Setting(key="support_username", value="support_bot"),
         Setting(key=PII_PROBE_KEY, value=ciphertext),
@@ -255,15 +252,10 @@ async def seed(force: bool = False) -> None:
               "referrals", "referral_commissions", "settings",
               "pending_deposits", "payment_methods"]
     print("seeded row counts:")
-    from sqlalchemy import func, select
     async with db_manager.get_session() as s2:
         for t in tables:
-            table = Base.metadata.tables.get(t)
-            if table is None:
-                raise RuntimeError(f"drill table is not present in ORM metadata: {t}")
-            n = (await s2.execute(
-                select(func.count()).select_from(table)
-            )).scalar_one()
+            from sqlalchemy import text
+            n = (await s2.execute(text(f"SELECT count(*) FROM {t}"))).scalar()
             print(f"  {t}: {n}")
     print(f"PII probe stored: settings[{PII_PROBE_KEY}] = {ciphertext[:24]}… "
           f"(len={len(ciphertext)})")

@@ -40,6 +40,9 @@ TSA_BALANCE_LOCK_KEY = 0x75A4            # مراقب الرصيد (60د)
 # حُذفا مع scheduler/payout_jobs.py — لا يُعاد ترقيم العائلة (هوية القفل
 # = قيمته لا موقعه — عرف D15/ADR-0022).
 
+# [V22-CAP] سعة استقبال سيريتيل — هوية جديدة في العائلة نفسها
+SYRIATEL_CAPACITY_LOCK_KEY = 0x75A9
+
 # [R-14] تتبع الفشل المتتالي لفحص الاتصال (فشلان → WARNING)
 _health_fail_streak = 0
 
@@ -357,9 +360,29 @@ async def monitor_tsa_balances(bot: Bot) -> None:
                     priority=NotificationPriority.HIGH)
 
     await with_advisory_lock(TSA_BALANCE_LOCK_KEY, _cycle)
+
 # [V18 / PHASE_4 / D-7] انتهاء عناوين الكريبتو (0x75A2) ونبض الويبهوك
 # (0x75A5) حُذفا مع بوابة white-label — لا عناوين مؤقتة ولا ويبهوك
 # في V18 (الكريبتو رحلة TXID سحبَ عند مزوّد يملك القدرة — D-10).
+
+
+# ══ [V22-CAP] مزامنة سعة حسابات سيريتيل (10د · 0x75A9) ═════════════════════
+
+async def sync_syriatel_capacity(bot: Bot) -> None:
+    """[V22-CAP] كل 10 دقائق: قراءة رصيد أقدم حسابين (غير المقروء أولاً)
+    عبر ``syriatel_balance_for`` بإيقاع الوثائق (نداءان/دقيقة → 31ث بينهما)
+    — دورة كاملة على N حساباً = ⌈N/2⌉ جولات؛ الأرصدة المقروءة تغذّي علامات
+    الامتلاء في شاشة الزبون (deposit_auto_intro) وشاشة الأدمن (admin_pay_accounts).
+
+    كل ائتمان متحقَّق يرفع الرصيد محلياً فوراً (apply_local_credit —
+    deposit_auto_service) فالمهمة عدّال الحقيقة لا المصدر الوحيد. بلا حسابات
+    مؤهلة → جولة صامتة (لا نداء)."""
+    from services import syriatel_capacity
+
+    async def _cycle() -> None:
+        await syriatel_capacity.sync_stale_accounts(limit=2)
+
+    await with_advisory_lock(SYRIATEL_CAPACITY_LOCK_KEY, _cycle)
 
 
 # ══ [V19/PHASE_3/D-6 — O-6] نظافة رحلات الإيداع المهجورة ═══════════════════

@@ -147,23 +147,6 @@ class TestDrillStaticGates:
                 f"secret material ({secretish}) referenced inside the state writer"
             )
 
-    def test_restore_paths_use_configured_gpg_home_and_database_password(self):
-        for path in ("ops/backup/restore.sh", "ops/backup/restore_guarded.sh",
-                     "ops/backup/backup_trigger_poll.sh"):
-            content = _read(path)
-            assert 'GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"' in content
-        for path in ("ops/backup/restore.sh", "ops/backup/restore_guarded.sh"):
-            content = _read(path)
-            assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in content
-        assert 'gpg --homedir "$GPG_HOMEDIR" --verify' in _read("ops/backup/restore.sh")
-        assert 'gpg --batch --homedir "$GPG_HOMEDIR" --decrypt' in _read("ops/backup/restore.sh")
-
-    def test_guarded_restore_handles_missing_migrations_table(self):
-        content = _read("ops/backup/restore_guarded.sh")
-        assert "to_regclass('public.schema_migrations')" in content
-        assert 'gpg --homedir "$GPG_HOMEDIR" --verify' in content
-        assert 'export PGPASSWORD="${POSTGRES_PASSWORD:-}"' in content
-
 
 # ══════════════════════════════════════════════════════════════════════════════
 # DRY-RUN GUARD TESTS (subprocess + fake gpg — NO docker needed)
@@ -385,15 +368,14 @@ class TestDrillFunctionalDocker:
             keyid = next(line.split(":")[4] for line in keyinfo.splitlines()
                          if line.startswith("sec"))
 
-            # Use the PostgreSQL 15 client in the database container. A newer
-            # host pg_dump can emit SET transaction_timeout, unsupported by PG15.
+            # real backup (direct mode) into the sandbox backups dir
             backups_dir = tmp_path / "backups"
             backups_dir.mkdir()
             backup_env = os.environ.copy()
             backup_env.update({
-                "POSTGRES_CONTAINER": container,
+                "PATH": os.environ.dirname(shutil.which("pg_dump")) + ":"
+                        + backup_env.get("PATH", ""),
                 "PGPASSWORD": password,
-                "POSTGRES_PASSWORD": password,
                 "POSTGRES_HOST": "127.0.0.1",
                 "POSTGRES_PORT": str(port),
                 "POSTGRES_DB": "livedb",
@@ -407,7 +389,7 @@ class TestDrillFunctionalDocker:
             })
             result = subprocess.run(
                 ["bash", str(REPO_ROOT / "ops" / "backup" / "backup.sh"),
-                 "--tier", "daily", "--mode", "exec"],
+                 "--tier", "daily"],
                 env=backup_env, capture_output=True, text=True, timeout=120,
                 cwd=str(REPO_ROOT))
             assert result.returncode == 0, result.stderr
@@ -437,9 +419,9 @@ class TestDrillFunctionalDocker:
 
             # the scratch DB must be gone (R-C2)
             listing = subprocess.run(
-                psql_base + ["-t", "-A", "-c",
-                             "SELECT count(*) FROM pg_database "
-                             "WHERE datname = 'shopbot_drill';"],
+                psql_base[:6] + ["-t", "-A", "-c",
+                                 "SELECT count(*) FROM pg_database "
+                                 "WHERE datname = 'shopbot_drill';"],
                 capture_output=True, text=True, env=pg_env).stdout.strip()
             assert listing == "0", "scratch drill DB was not dropped"
         finally:

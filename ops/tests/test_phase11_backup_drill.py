@@ -165,8 +165,8 @@ class TestDrillGateInvariants:
     def test_tamper_gate_verification_precedes_decryption(self):
         """VULN-6.7: signature verification happens BEFORE decryption."""
         content = _read("ops/backup/restore.sh")
-        verify_pos = content.index('gpg --homedir "$GPG_HOMEDIR" --verify')
-        decrypt_pos = content.index('gpg --batch --homedir "$GPG_HOMEDIR" --decrypt')
+        verify_pos = content.index("gpg --verify")
+        decrypt_pos = content.index("gpg --batch --decrypt")
         assert verify_pos < decrypt_pos, (
             "tamper gate regression: decryption must never precede verification"
         )

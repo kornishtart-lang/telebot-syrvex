@@ -99,7 +99,7 @@ def _settings_str(name: str, env_var: str, default: str = "") -> str:
         from config import settings as _settings
 
         value = getattr(_settings, name, default)
-        if isinstance(value, str) and value:
+        if isinstance(value, str):
             return value
     except Exception:  # pragma: no cover
         pass
@@ -440,15 +440,22 @@ class TsaClient:
         التحوير وشاشة الأرصدة): ``sham_balances()['SYP']`` و0 إن لم توجد."""
         return (await self.sham_balances()).get("SYP", Decimal("0"))
 
-    async def syriatel_balance(self) -> Decimal:
-        """رصيد سيريتيل — يعود نصاً ("482500") → Decimal(str()) (D18)."""
+    async def syriatel_balance(self, gsm: Optional[str] = None) -> Decimal:
+        """رصيد سيريتيل — يعود نصاً ("482500") → Decimal(str()) (D18).
+
+        [V22-CAP] ``gsm`` اختياري: رقم حساب بعينه (الحساب الرئيسي إن
+        أُهمل — السلوك القائم حرفياً). التبريد ب-6 مفتاحه **لكل حساب**:
+        ``syriatel_balance:{gsm}`` فلا يخنق حساباً بحساب (حد الوثائق
+        الحية: نداءان في الدقيقة — ≥30ث بين النداءين)."""
         await self._resolve_destinations()
+        dest_gsm = gsm if gsm else self._syriatel_gsm
 
         async def _call() -> dict[str, Any]:
             return await self._send_local(
                 {"resource": "syriatel", "action": "balance",
-                 "gsm": self._syriatel_gsm})
-        body = await self._coalesced("syriatel_balance", _call)
+                 "gsm": dest_gsm})
+        cache_key = f"syriatel_balance:{dest_gsm or ''}"
+        body = await self._coalesced(cache_key, _call)
         data = body.get("data") if isinstance(body.get("data"), dict) else body
         value = _to_decimal(
             data.get("balance", 0) if isinstance(data, dict) else 0)

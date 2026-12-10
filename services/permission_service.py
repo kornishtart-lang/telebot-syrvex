@@ -382,7 +382,7 @@ class PermissionService:
         # كل الأفعال: toggle_*/resume/keys/balances/health/pending/review/
         # retry/wd). الأفعال الحساسة تعاد فحصها داخل المعالج (نمط FINAL-FIX
         # MOD-005): keys/keys_local/keys_crypto → SUPER_ADMIN · retry →
-        # تحت advisory 0x75A1.
+        # تحت advisory ‏0x75A1.
         'tsaadm:':                   'manage_store',
         # [PLAN_TSA / PHASE_15 — ج-10] مداخل المستخدم العامة (الملكية تُفحص
         # داخل المعالجات — عرف my_order) — مسجلة هنا وفي USER_BROWSE_PREFIXES
@@ -398,7 +398,13 @@ class PermissionService:
         # [V13-CURRENCY-NATIVE] زرّا اختيار عملة شام كاش (ل.س/$) — داخل FSM
         # المستخدم (الحارس الحقيقي: سياق tsa_sham داخل المعالج) — مسجلة هنا
         # وفي USER_BROWSE_PREFIXES معاً كعرف RBAC-SYNC-FIX.
-        'tsa_curr_syp': None, 'tsa_curr_usd': None, 'tsa_verify_payment': None,
+        'tsa_curr_syp':               None,   # زر «ل.س» في خطوة اختيار العملة
+        'tsa_curr_usd':               None,   # زر «$» في خطوة اختيار العملة
+        # [V21-NOVA-PARITY] زر «✅ تحقق من الدفعة» في افتتاحية سيريتيل —
+        # نقطة تحوّل رحلة داخل FSM المستخدم (الحارس الحقيقي: سياق
+        # tsa_syriatel داخل المعالج) — مسجل هنا وفي USER_BROWSE_PREFIXES
+        # معاً كعرف RBAC-SYNC-FIX.
+        'tsa_verify_payment':         None,   # «تحقق من الدفعة» — افتتاحية نوفا (سيريتيل)
         # [V18 / PHASE_9 / R-3] مدخلا wd:/wdadm: أُزيلا مع صيد legacy_buttons
         # (كما تنص الخطة) — الضغطات القديمة يسقطها حرس الكولباكات اليتيمة.
         # [V18/PHASE_4] رحلة USDT-TXID: أزرار المستخدم العامة داخل رحلته

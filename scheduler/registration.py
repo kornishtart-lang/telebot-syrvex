@@ -77,6 +77,7 @@ from scheduler.tsa_jobs import (
     hygiene_journeys,
     monitor_tsa_balances,
     reconcile_pending_tsa_deposits,
+    sync_syriatel_capacity,
     watch_tsa_health,
 )
 # [V18 / PHASE_1 / O-1] مهام طابور السحب (tsa_payout_process/tsa_payout_stale
@@ -270,6 +271,13 @@ def register_all_jobs(scheduler: AsyncIOScheduler, bot: Bot) -> None:
     scheduler.add_job(
         monitor_tsa_balances, 'interval', minutes=60, args=[bot],
         id="tsa_balance_monitor",
+        max_instances=1, coalesce=True, misfire_grace_time=300,
+    )
+    # [V22-CAP] سعة استقبال سيريتيل: رصيد أقدم حسابين كل 10 دقائق بإيقاع
+    # الوثائق (نداءان/دقيقة) — يغذّي علامات الامتلاء للزبون والأدمن.
+    scheduler.add_job(
+        sync_syriatel_capacity, 'interval', minutes=10, args=[bot],
+        id="tsa_syriatel_capacity_sync",
         max_instances=1, coalesce=True, misfire_grace_time=300,
     )
 

@@ -26,7 +26,7 @@ _BOT_ROOT = Path(__file__).resolve().parent.parent.parent
 # white-label (أي متغير يُستخدم في الكود يجب أن يبقى هنا).
 TSA_ENV_VARS = (
     "TSA_AUTO_DEPOSIT_ENABLED", "TSA_API_KEY", "TSA_SHAM_ADDRESS",
-    "TSA_SYRIATEL_GSM",
+    "TSA_SYRIATEL_GSM", "TSA_SYRIATEL_CAPACITY_SYP",
 )
 
 

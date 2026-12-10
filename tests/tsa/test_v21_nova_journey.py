@@ -368,23 +368,6 @@ def test_n7_rbac_tsa_verify_payment_registered():
     """[V21 — عرف RBAC-SYNC] tsa_verify_payment مسجل في PREFIX_PERMISSION_MAP
     (None = عام داخل FSM المستخدم) وفي USER_BROWSE_PREFIXES بالميدلوير —
     صفر DENIED للمستخدم العادي."""
-    import importlib.util
-    import sys
-    from pathlib import Path
-
-    # Some middleware tests temporarily install a test-only package at this
-    # import name. Load the production package by path, independent of order.
-    production_path = (Path(__file__).resolve().parents[2] / "middlewares").resolve()
-    for name in tuple(sys.modules):
-        if name == "middlewares" or name.startswith("middlewares."):
-            sys.modules.pop(name, None)
-    spec = importlib.util.spec_from_file_location(
-        "middlewares", production_path / "__init__.py",
-        submodule_search_locations=[str(production_path)])
-    package = importlib.util.module_from_spec(spec)
-    sys.modules["middlewares"] = package
-    spec.loader.exec_module(package)
-
     from services.permission_service import permission_service
     from middlewares.auth import AdminMiddleware
 

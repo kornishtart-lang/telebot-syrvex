@@ -531,21 +531,8 @@ class TestGateD2RealPoolCheckout:
             from sqlalchemy import text
 
             engine = create_async_engine(
-                f"postgresql+asyncpg://bot:bot@127.0.0.1:{self.PORT}/shop",
+                f"postgresql+asyncpg://bot:bot@localhost:{self.PORT}/shop",
                 pool_size=5, max_overflow=10, pool_timeout=5)
-
-            # Container-internal pg_isready does not prove the published host
-            # port is accepting connections yet; probe the actual test path.
-            for attempt in range(30):
-                try:
-                    async with engine.connect() as conn:
-                        await conn.execute(text("SELECT 1"))
-                    break
-                except Exception:
-                    if attempt == 29:
-                        await engine.dispose()
-                        raise
-                    await asyncio.sleep(1)
 
             class FakeManager:
                 pass

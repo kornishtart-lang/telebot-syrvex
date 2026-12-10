@@ -106,6 +106,25 @@ async def show_auto_intro(provider: str, method, callback: CallbackQuery,
             await state.update_data(tsa_codes=codes)
         multi = len(codes) >= 2
         cards_note = multi
+        # [V22-CAP] علامة السعة لكل كود من آخر مزامنة (KV حصراً — عقد مقياس
+        # V12/F4-3: لا نداء API عند العرض): ✅ يستقبل · 🟡 يقترب · ⛔ ممتلئ
+        # (حد حساب سيريتيل 15000 ل.س — شرح المالك 2026-12-10). الرصيد غير
+        # المقروء = لا علامة (لا تخمين). الاستقرار (عقد D-2) محفوظ: قائمة
+        # الأكواد المخزَّنة تُعاد كما هي — العلامات فقط تُحسب طازجة.
+        from services import syriatel_capacity
+        _cap_states = await syriatel_capacity.account_states()
+
+        def _state_of(code: str) -> str:
+            return syriatel_capacity.state_of_code(_cap_states, code)
+
+        def _marker(st: str) -> str:
+            if st == syriatel_capacity.STATE_FULL:
+                return " " + get_text("tsa_dep_code_state_full", lang)
+            if st == syriatel_capacity.STATE_NEAR:
+                return " " + get_text("tsa_dep_code_state_near", lang)
+            if st == syriatel_capacity.STATE_OK:
+                return " " + get_text("tsa_dep_code_state_ok", lang)
+            return ""
         # [V19/PHASE_5/D-10 — O-1 + V-1 **مقفلة V20/O-1·O-2** · مُستبدلة
         # بعقد V21-NOVA-PARITY (قرار المالك 2026-12-09 — «هكذا يجب أن يكون
         # عنا السيريتيل كاش» بلقطة بوت نوفا المرجعية)]: البطاقة تعرض
@@ -119,8 +138,15 @@ async def show_auto_intro(provider: str, method, callback: CallbackQuery,
             Decimal("0.01"), rounding=ROUND_CEILING)
         if multi:
             # كل كود في سطره الخاص تحت الآخر — وسطر «أي كود» تحت الكتلة
-            codes_block = "\n".join(f"<code>{esc(c)}</code>" for c in codes)
+            codes_block = "\n".join(
+                f"<code>{esc(c)}</code>{_marker(_state_of(c))}"
+                for c in codes)
             codes_block += "\n" + get_text("tsa_dep_cards_note", lang)
+            # [V22-CAP] كل الأكواد ممتلئة (كلها بقراءة معروفة = full) →
+            # سطر صريح (لا وعد ⚡ كاذب): الزبون يفهم فوراً لماذا تعذّر التحويل.
+            if codes and all(_state_of(c) == syriatel_capacity.STATE_FULL
+                             for c in codes):
+                codes_block += "\n" + get_text("tsa_dep_all_full_note", lang)
             text = get_text(
                 "tsa_dep_intro_syriatel_multi", lang,
                 codes=codes_block, rate=f"{rate:,.0f}",
@@ -130,6 +156,13 @@ async def show_auto_intro(provider: str, method, callback: CallbackQuery,
                 "tsa_dep_intro_syriatel", lang,
                 code=esc(codes[0]), rate=f"{rate:,.0f}",
                 min_usd=f"{min_usd:.2f}", min_syp=f"{min_syp:,.2f}")
+            # [V22-CAP] كود وحيد ممتلئ/يقترب → سطر صريح تحت البطاقة (لا
+            # نشر مخفي — الحقيقة كما هي، بلا ادعاء إعادة توجيه لكود آخر).
+            _st0 = _state_of(codes[0])
+            if _st0 == syriatel_capacity.STATE_FULL:
+                text += "\n" + get_text("tsa_dep_single_full_note", lang)
+            elif _st0 == syriatel_capacity.STATE_NEAR:
+                text += "\n" + get_text("tsa_dep_single_near_note", lang)
         await state.update_data(
             tsa_path="auto", tsa_provider=provider,
             method_id=getattr(method, "id", None),

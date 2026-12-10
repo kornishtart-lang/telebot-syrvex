@@ -185,7 +185,7 @@ async def recharge_phone_step(message: Message, state: FSMContext, user):
 def _success_ref_line(result, lang: str) -> str:
     """[V18.1/F1-5 — قرار F-O5] سطر المرجع في رسالة نجاح الشحن:
     ``bill_code`` إن حضر (توافق خلفي مع رد V16 الحرفي)، وإلا رقم الطلب
-    الداخلي ``#{recharge_id}`` (الرد الحي لـ mobile_recharge لا يحمل
+    الداخلي ``#‏{recharge_id}`` (الرد الحي لـ mobile_recharge لا يحمل
     bill_code أصلاً — كان يُعرض مرجع فارغاً في كل عمليات النجاح)."""
     if result and getattr(result, "bill_code", None):
         return get_text("rech_ref_bill", lang,

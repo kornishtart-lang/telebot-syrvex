@@ -63,8 +63,6 @@ if [[ -f "$ENV_FILE" ]]; then
         [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] && export "$key=$value"
     done < "$ENV_FILE"
 fi
-GPG_HOMEDIR="${BACKUP_GPG_HOME:-$HOME/.gnupg}"
-export PGPASSWORD="${POSTGRES_PASSWORD:-}"
 
 # ── [PHASE_7 / FLEET_MODE] CLI seam — عقد backends.py الموثق ────────────────
 # restore_guarded.sh --deployment <id> --backup <backup_id> [ --admin <id> ]
@@ -221,13 +219,8 @@ detect_restore_mode
 get_latest_migration_version() {
     # Prints the latest version string from schema_migrations, or "" if the
     # table is absent (e.g. fresh DB before any migration). Never raises.
-    local migrations_table
-    migrations_table="$(_psql_run -t -A \
-        -c "SELECT to_regclass('public.schema_migrations') IS NOT NULL" 2>/dev/null \
-        | tr -d '[:space:]' || true)"
-    [[ "$migrations_table" == "t" ]] || return 0
     _psql_run -t -A \
-        -c "SELECT version FROM public.schema_migrations ORDER BY version DESC LIMIT 1" 2>/dev/null \
+        -c "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1" 2>/dev/null \
         | tr -d '[:space:]' || true
 }
 
@@ -371,7 +364,7 @@ if [[ ! -f "$SIGNATURE_FILE" ]]; then
     rm -f "$PAUSED_ACK_FILE"
     exit 1
 fi
-if ! gpg --homedir "$GPG_HOMEDIR" --verify "$SIGNATURE_FILE" "$ARTIFACT_PATH" >/dev/null 2>&1; then
+if ! gpg --verify "$SIGNATURE_FILE" "$ARTIFACT_PATH" >/dev/null 2>&1; then
     write_state "failed" "GPG signature verification FAILED for ${ARTIFACT}"
     send_alert "🚨 [RESTORE] aborted: GPG signature verification FAILED for ${ARTIFACT}. DB UNTOUCHED. Possible tampering."
     rm -f "$PAUSED_ACK_FILE"
@@ -423,7 +416,7 @@ if ! SANITY_ERR="$(run_sanity_checks "$PRE_MIGRATION_VERSION" 2>&1 >/dev/null)";
         exit 1
     fi
     # Re-verify the safety signature (R11 still holds during rollback).
-    if ! gpg --homedir "$GPG_HOMEDIR" --verify "$SAFETY_SIG" "$SAFETY_ARTIFACT_PATH" >/dev/null 2>&1; then
+    if ! gpg --verify "$SAFETY_SIG" "$SAFETY_ARTIFACT_PATH" >/dev/null 2>&1; then
         write_state "failed" "rollback aborted: safety artifact signature verification FAILED"
         send_alert "🚨 [RESTORE] CRITICAL: rollback aborted — safety artifact signature verification FAILED. Manual recovery required."
         rm -f "$PAUSED_ACK_FILE"

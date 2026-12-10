@@ -32,32 +32,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: تثبيت rclone ومكتبة مفاتيح CI المؤقتة
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rclone
-          python -m pip install --quiet cryptography
-      - name: توليد بيئة staging المؤقتة
-        run: bash ops/ci/render_ci_env.sh
-      - name: تشغيل مكدس staging عبر Docker Compose
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot up -d --build
-      - name: إنشاء مخطط ORM الأساسي
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python -c "import asyncio; from database.manager import db_manager; asyncio.run(db_manager.init_db())"
-      - name: تطبيق migration سلسلة التدقيق قبل زرع البيانات
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm --entrypoint sh backup -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h db2 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -f /ops/db/migrations/0001_auditing.sql'
-      - name: زرع بيانات اختبار النسخ الاحتياطي
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python /scripts/seed_drill_data.py
       - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
         run: bash ops/ci/ci_bootstrap.sh
       - name: سلسلة الفحص (10 خطوات عقد Phase F)
         run: bash ops/ci/staging_run.sh
       - name: رفع حالات النظام والسجلات
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: subsystem-state
           retention-days: 7
@@ -78,25 +63,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: تثبيت rclone ومكتبة مفاتيح CI المؤقتة
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rclone
-          python -m pip install --quiet cryptography
-      - name: توليد بيئة staging المؤقتة
-        run: bash ops/ci/render_ci_env.sh
-      - name: تشغيل مكدس staging عبر Docker Compose
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot up -d --build
-      - name: إنشاء مخطط ORM الأساسي
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python -c "import asyncio; from database.manager import db_manager; asyncio.run(db_manager.init_db())"
-      - name: تطبيق migration سلسلة التدقيق قبل زرع البيانات
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm --entrypoint sh backup -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h db2 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -f /ops/db/migrations/0001_auditing.sql'
-      - name: زرع بيانات اختبار النسخ الاحتياطي
-        run: docker compose -f docker-compose.yml -f docker-compose.ci.yml -p ci_bot run --rm -e PYTHONPATH=/app db-init python /scripts/seed_drill_data.py
       - name: تهيئة بيئة CI (env + مفاتيح مؤقتة)
         run: bash ops/ci/ci_bootstrap.sh
       - name: تشغيل النقع (ABORT THRESHOLDS — انحراف >10%)
@@ -105,7 +75,7 @@ jobs:
           SOAK_MINUTES: ${{ github.event.inputs.soak_minutes || '50' }}
       - name: رفع حالات النقع والسجلات
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: soak-state
           retention-days: 7
@@ -126,14 +96,8 @@ jobs:
     steps:
       - name: البوابة — توكن الاختبار مضبوط؟
         id: gate
-        env:
-          TOKEN: ${{ secrets.TELEGRAM_TEST_TOKEN }}
-        run: |
-          if [[ -n "$TOKEN" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
+        if: ${{ secrets.TELEGRAM_TEST_TOKEN != '' }}
+        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
 
   # ── دخان البوت الحي (توكن الاختبار فقط — بلا artifacts أبداً R-F1) ──
   live-bot-smoke:
@@ -143,8 +107,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: قناع التوكن قبل أي استخدام

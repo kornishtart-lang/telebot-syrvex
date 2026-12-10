@@ -233,6 +233,9 @@ if not TSA_API_KEY:
 TSA_SHAM_ADDRESS = os.getenv("TSA_SHAM_ADDRESS", "")
 # رقم سيريتيل كاش لاستقبال إيداعات المتجر (حساب مخصص وفق شروط TSA).
 TSA_SYRIATEL_GSM = os.getenv("TSA_SYRIATEL_GSM", "")
+# [V22-CAP] سقف رصيد كل حساب سيريتيل بالليرة (حد سيريتيل الحي 15000 — كان
+# 5500 قبل تحديث 2025) — KV tsa_syriatel_capacity_syp يسبق هذا الاحتياط.
+TSA_SYRIATEL_CAPACITY_SYP = os.getenv("TSA_SYRIATEL_CAPACITY_SYP", "")
 
 # ── [V18 / PHASE_4 / D-7] بوابة الكريبتو white-label حُذفت كاملة — متغيرات
 # التفعيل والمفتاح الثاني وعنوان الويبهوك العام ومفتاح KV الخاص بها كلها

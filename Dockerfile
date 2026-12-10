@@ -38,11 +38,9 @@ COPY --from=builder /install /usr/local
 # (running as user `backup`, also in group 2999) can read+delete. This ends
 # the ownership war where whichever container created a file first locked the
 # other out (EACCES on the trigger-file protocol).
-# UID 10001 is shared with the backup user so the bot can read owner-only
-# (0600) backup artifacts from its read-only volume without group permissions.
 RUN groupadd --system botuser \
     && groupadd --system --gid 2999 backupcmd \
-    && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin --gid botuser botuser \
+    && useradd --system --no-create-home --shell /usr/sbin/nologin --gid botuser botuser \
     && usermod -aG backupcmd botuser \
     && mkdir -p /app \
     && chown -R botuser:botuser /app

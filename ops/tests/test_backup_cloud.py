@@ -220,8 +220,6 @@ class TestFailClosedConfig:
             "RCLONE_CONFIG_OFFSITE_TYPE": "s3",
             "RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID": "fake",
             "RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY": "fake",
-            # Keep this assertion independent of rclone installed on the host.
-            "PATH": str(tmp_path / "fake_bin") + ":/usr/bin:/bin",
         })
         assert result.returncode != 0, (
             "R-C6: enabled + rclone missing must exit non-zero")

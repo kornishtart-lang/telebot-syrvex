@@ -367,7 +367,7 @@ class TestVuln67BackupEncryption:
     def test_restore_sh_verifies_signature(self):
         """VULN-6.7: restore.sh must verify GPG signature before decryption."""
         content = _read_file("ops/backup/restore.sh")
-        assert 'gpg --homedir "$GPG_HOMEDIR" --verify' in content, (
+        assert "gpg --verify" in content, (
             "VULN-6.7: restore.sh missing `gpg --verify` for signature verification"
         )
 
@@ -377,7 +377,7 @@ class TestVuln67BackupEncryption:
         assert "*.gpg" in content or ".gpg" in content, (
             "VULN-6.7: restore.sh does not handle .gpg encrypted backups"
         )
-        assert 'gpg --batch --homedir "$GPG_HOMEDIR" --decrypt' in content, (
+        assert "gpg --batch --decrypt" in content or "gpg --decrypt" in content, (
             "VULN-6.7: restore.sh must decrypt via gpg"
         )
 

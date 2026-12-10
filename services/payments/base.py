@@ -179,6 +179,15 @@ class PaymentProvider(ABC):
     async def balances(self) -> list[AccountBalance]:
         """أرصدة الحسابات (شام متعدد العملات كما هو قائم — §25)."""
 
+    async def syriatel_balance_for(self, gsm: str) -> "Decimal":
+        """[V22-CAP] رصيد حساب سيريتيل بعينه (ل.س) — قراءة «السعة» لكل
+        حساب على حدة (الرئيسي + الإضافيون). طريقة إضافية غير مجردة: المزوّد
+        الذي لا يملك حسابات متعددة (أو فيك الاختبارات) لا ينفذها — المستهلك
+        (services/syriatel_capacity) يفحص وجودها بـ getattr قبل النداء ويعدّ
+        الرصيد «غير معروف» إن غابت (بلا انفجار)."""
+        raise NotImplementedError(
+            "syriatel_balance_for is TSA-specific; see providers/tsa.py")
+
     @abstractmethod
     async def find_sham_tx(self, tx: str,
                            account_address: str) -> Optional[NormalizedIncomingTx]:

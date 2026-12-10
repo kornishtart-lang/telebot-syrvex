@@ -249,7 +249,11 @@ class SettingsService:
         """[V8] الحسابات الإضافية (تعدد حسابات سيريتيل — حد إيداع لكل حساب):
         KV `tsa_syriatel_accounts` بصيغة JSON `[{"gsm","code"},...]` — تُدار من
         لوحة الأدمن (🗂 إدارة الحسابات) وتقرأ هنا دفاعياً: أي صفحة تالفة تُتجاهل
-        فلا يتعطل مسار الإيداع كله."""
+        فلا يتعطل مسار الإيداع كله.
+
+        [V22-CAP] عنصر اختياري ثالث ``cap`` (سقف الحساب بالليرة — 0 = تجاري
+        بلا سقف): يُحفظ ويُعاد كما ورد (صحيحاً موجباً حصراً) — غيابه يعني سقف
+        المتجر الافتراضي (get_tsa_syriatel_capacity_default)."""
         raw = await SettingsService._kv_or_env_str(
             "tsa_syriatel_accounts", "TSA_SYRIATEL_ACCOUNTS")
         if not raw:
@@ -267,10 +271,46 @@ class SettingsService:
                 if (isinstance(item, dict)
                         and str(item.get("gsm") or "").strip()
                         and str(item.get("code") or "").strip()):
-                    accounts.append({
+                    row = {
                         "gsm": str(item["gsm"]).strip(),
-                        "code": str(item["code"]).strip()})
+                        "code": str(item["code"]).strip()}
+                    try:
+                        cap = int(str(item.get("cap", "")).strip())
+                    except (ValueError, TypeError):
+                        cap = None
+                    if cap is not None and cap >= 0:
+                        row["cap"] = cap
+                    accounts.append(row)
         return accounts
+
+    # ── [V22-CAP] سعة حساب سيريتيل: الحد الأقصى للرصيد الذي يستوعبه ──
+
+    @staticmethod
+    async def get_tsa_syriatel_capacity_primary() -> Optional[int]:
+        """[V22-CAP] سقف خاص بالحساب الرئيسي (ل.س): KV ``tsa_syriatel_primary_cap``
+        — None يعني سقف المتجر الافتراضي · 0 = تجاري بلا سقف."""
+        raw = await SettingsService.get_setting("tsa_syriatel_primary_cap")
+        if raw is None or str(raw).strip() == "":
+            return None
+        try:
+            value = int(str(raw).strip())
+        except (ValueError, TypeError):
+            return None
+        return value if value >= 0 else None
+
+    @staticmethod
+    async def get_tsa_syriatel_capacity_default() -> int:
+        """[V22-CAP] سقف الرصيد الافتراضي لكل حساب سيريتيل (ل.س): KV
+        ``tsa_syriatel_capacity_syp`` ثم 15000 (حد سيريتيل الحي بعد تحديث
+        2025 — كان 5500 قبله). 0 = «كل الحسابات تجارية بلا سقف» (الدفع
+        اليدوي المسجَّل تجارياً — قرار المالك)."""
+        raw = await SettingsService._kv_or_env_str(
+            "tsa_syriatel_capacity_syp", "TSA_SYRIATEL_CAPACITY_SYP")
+        try:
+            value = int(str(raw).strip())
+        except (ValueError, TypeError):
+            return 15000
+        return value if value >= 0 else 15000
 
     @staticmethod
     async def set_tsa_syriatel_accounts(accounts: list,
@@ -411,7 +451,7 @@ class SettingsService:
 
         الافتراضي 10 سنتات ($0.10) ليتمكّن المشغّل من اختبار الرحلة بنفسه
         بمبالغ صغيرة حقيقية (طلب: «قبول 0.1$ لأتمكن من تجربة السريتيل كاش
-        بنفسي») — يُقص في 10..1_000_000 ($0.10..$10,000) كنطاق سليم."""
+        بنفسي») — يُقص في 10..1_000_000 (‏$0.10..$10,000) كنطاق سليم."""
         val = await SettingsService.get_setting("tsa_min_auto_cents", "10")
         try:
             cents = int(val)
