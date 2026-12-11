@@ -1608,5 +1608,8 @@
   "wh_title": "🧾 <b>My transactions</b> (last {count})",
   "wh_today": "today",
   "wh_yesterday": "yesterday",
-  "yes": "Yes"
+  "yes": "Yes",
+  "tsaadm_acc_codes_now_one": "👁 Customers will now see a single code.",
+  "tsaadm_acc_codes_now_two": "👁 Customers will now see two codes — each code on its own number.",
+  "tsaadm_acc_codes_now_multi": "👁 Customers will now see <b>{count}</b> codes — each code on its own number."
 }

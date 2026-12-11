@@ -1608,5 +1608,8 @@
   "wh_title": "🧾 <b>معاملاتي</b> (آخر {count})",
   "wh_today": "اليوم",
   "wh_yesterday": "أمس",
-  "yes": "نعم"
+  "yes": "نعم",
+  "tsaadm_acc_codes_now_one": "👁 الزبائن سيرون الآن كوداً واحداً.",
+  "tsaadm_acc_codes_now_two": "👁 الزبائن سيرون الآن كودين — كل كود لرقمه الخاص.",
+  "tsaadm_acc_codes_now_multi": "👁 الزبائن سيرون الآن <b>{count}</b> أكواد — كل كود لرقمه الخاص."
 }

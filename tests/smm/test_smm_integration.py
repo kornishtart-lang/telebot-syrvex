@@ -436,8 +436,11 @@ class TestSmmLocaleKeys:
         # [V23.1-HOTFIX — بلاغ المالك 2026-12-11 «عطاني أنه تمت الإضافة
         # ولم يُضف»]: +1 (tsaadm_accounts_save_failed — فشل الحفظ الصريح
         # في قاعدة البيانات بدل النجاح الكاذب) → 1610.
-        assert len(ar) == 1610 == len(en), \
-            f"parity must be 1610=1610 after V23.1 (got {len(ar)}={len(en)})"
+        # [V23.2 — تأكيد الرؤية 2026-12-11 «أكثر من رقم لكل واحد كوده ويظهر
+        # أكثر من كود للزبون»]: +3 (tsaadm_acc_codes_now_one/two/multi —
+        # سطر «الزبائن سيرون الآن N أكواد» بعد كل إضافة ناجحة) → 1613.
+        assert len(ar) == 1613 == len(en), \
+            f"parity must be 1613=1613 after V23.2 (got {len(ar)}={len(en)})"
 
     def test_literal_values_spot_check(self):
         """عينة القيم الحرفية الملزمة — [HOTFIX-3] سعر النتيجة صار سعر البيع

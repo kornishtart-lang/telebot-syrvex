@@ -160,8 +160,22 @@ async def _save_account_pair(message: Message, state: FSMContext, user,
                     f"(total={len(accounts)})")
         saved_key = "tsaadm_accounts_saved"
 
+    # [V23.2 — بلاغ المالك 2026-12-11 «أريد أكثر من رقم لكل واحد كوده ويظهر
+    # أكثر من كود للزبون»]: تأكيد صريح بعد كل حفظ ناجح بعدد الأكواد التي
+    # سيراها الزبائن فعلاً في شاشة الدفع — نفس مقياس شاشة الزبون حرفياً
+    # (syriatel_eligible_accounts: الرئيسي + الإضافيين بثنائي مكتمل) — يقطع
+    # الشك عند جذره: «أُضيف الحساب، لكن كم كوداً سيرى زبوني الآن؟».
+    from services.deposit_readiness import syriatel_eligible_accounts
+    visible = len(await syriatel_eligible_accounts())
+    if visible <= 1:
+        codes_note = get_text("tsaadm_acc_codes_now_one", lang)
+    elif visible == 2:
+        codes_note = get_text("tsaadm_acc_codes_now_two", lang)
+    else:
+        codes_note = get_text("tsaadm_acc_codes_now_multi",
+                              lang, count=visible)
     await message.answer(
-        get_text(saved_key, lang, code=esc(code)),
+        get_text(saved_key, lang, code=esc(code)) + "\n\n" + codes_note,
         parse_mode="HTML")
     from modules.admin.handlers.admin_pay_accounts import _ops_screen_payload
     text, markup = await _ops_screen_payload(lang)

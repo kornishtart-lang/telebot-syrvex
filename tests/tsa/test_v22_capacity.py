@@ -17,6 +17,9 @@
     المعاينة = كتلة الأكواد بلا أي رقم حقيقي (برهان الخصوصية).
   * C-5 الإدخال الموحّد «رقم • كود • سقف؟» يحفظ السقف الخاص · تحرير
     كود الرئيسي/حساب إضافي · سقف المتجر الافتراضي.
+  * C-5b فشل الكتابة → فشل صريح لا نجاح كاذب (V22.1/V23.1).
+  * C-5c النجاح يؤكد عدد الأكواد التي سيراها الزبائن (V23.2 — «كوداً
+    واحداً / كودين / N أكواد» من مقياس شاشة الزبون نفسه).
   * C-6 محرك المزامنة: يقرأ عبر syriatel_balance_for بإيقاع · 429 يوقف
     الجولة · المهمة المجدولة تُسجَّل (عقد نصي).
   * C-7 i18n: كل المفاتيح الجديدة بالعربية والإنجليزية.
@@ -467,6 +470,51 @@ async def test_c5b_save_failure_no_false_success(monkeypatch):
     assert "فشل الحفظ في قاعدة البيانات" in non_empty[0]
 
 
+async def test_c5c_success_shows_visible_codes_count(monkeypatch):
+    """[V23.2 — بلاغ المالك 2026-12-11 «أريد أكثر من رقم لكل واحد كوده
+    ويظهر أكثر من كود للزبون»]: كل إضافة ناجحة تؤكد صراحةً عدد الأكواد
+    التي سيراها الزبائن في شاشة الدفع — نفس مقياس شاشة الزبون حرفياً
+    (syriatel_eligible_accounts) · أول حساب (رئيسي وحيد) → «كوداً واحداً» ·
+    إضافة ثانٍ فوق رئيسي قائم → «كودين» · ثالث → «3 أكواد»."""
+    from modules.admin.handlers import admin_pay_accounts as ap
+    from database.manager import db_manager
+    monkeypatch.setattr(db_manager, "add_audit_log", AsyncMock())
+
+    # (أ) متجر فارغ → أول حساب = الرئيسي → الزبائن كودٌ واحد
+    values = {}
+    await set_kv(monkeypatch, values)
+    msg = FakeMsg("0992609999 • 00293999")
+    await ap.tsa_accounts_gsm_save(msg, FakeState(), make_admin())
+    args = " ".join(str(c.args[0]) for c in msg.answer.await_args_list)
+    assert "أصبح هذا" in args                       # مسار الرئيسي الأول
+    assert "كوداً واحداً" in args                    # 1 كود للزبائن
+
+    # (ب) إضافة حساب ثانٍ (إضافي) فوق الرئيسي → الزبائن كودان
+    msg2 = FakeMsg("0992611111 • 00294111")
+    await ap.tsa_accounts_gsm_save(msg2, FakeState(), make_admin())
+    args2 = " ".join(str(c.args[0]) for c in msg2.answer.await_args_list)
+    assert "أُضيف الحساب" in args2                   # مسار الإضافي
+    assert "كودين" in args2
+    assert "كوداً واحداً" not in args2
+
+    # (ج) حساب ثالث → الزبائن 3 أكواد (صيغة العدد داخل <b>3</b>)
+    msg3 = FakeMsg("0992612222 • 00294222")
+    await ap.tsa_accounts_gsm_save(msg3, FakeState(), make_admin())
+    args3 = " ".join(str(c.args[0]) for c in msg3.answer.await_args_list)
+    assert "أُضيف الحساب" in args3
+    assert "<b>3</b>" in args3 and "أكواد" in args3
+    # المخزن فعلاً: رئيسي + إضافيان (3 ثنائيات مكتملة)
+    from services.settings_service import settings_service as _ss
+    entries = []
+    pg = await _ss.get_tsa_syriatel_gsm()
+    pc = await _ss.get_tsa_syriatel_cash_code()
+    if pg and pc:
+        entries.append((pg, pc))
+    for acc in await _ss.get_tsa_syriatel_accounts():
+        entries.append((acc.get("gsm"), acc.get("code")))
+    assert len(entries) == 3
+
+
 # ══ C-6: محرك المزامنة ═════════════════════════════════════════════════════
 
 class _FakeProvider:
@@ -551,6 +599,8 @@ def test_c7_new_keys_parity_ar_en():
         "tsaadm_acc_state_near", "tsaadm_acc_state_ok",
         "tsaadm_acc_state_unknown", "tsaadm_acc_state_unlimited",
         "tsaadm_acc_sync_running_toast", "tsaadm_acc_sync_toast",
+        "tsaadm_acc_codes_now_one", "tsaadm_acc_codes_now_two",
+        "tsaadm_acc_codes_now_multi",
         "btn_tsa_acc_sync", "btn_tsa_acc_preview", "btn_tsa_acc_cap",
         "btn_tsa_acc_edit", "btn_tsa_acc_edit_primary",
     ]
